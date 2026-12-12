@@ -335,6 +335,7 @@ public sealed class TransferViewModel : ObservableModel
             "downloads:all" => !IsTorrent,
             "downloads:downloading" => !IsTorrent && state is "Downloading" or "Verifying" or "Connecting",
             "downloads:completed" => !IsTorrent && state == "Completed",
+            "downloads:failed" => !IsTorrent && state == "Failed",
             "downloads:queued" => !IsTorrent && state is "Paused" or "Queued",
             "category:Programs" => !IsTorrent && Category == "Programs",
             "category:Videos" => !IsTorrent && Category == "Videos",

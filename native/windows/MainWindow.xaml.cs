@@ -52,7 +52,7 @@ public partial class MainWindow : Window
     public NavigationItemViewModel NavAllDownloads { get; } = new("&#xE896;", "All Downloads");
     public NavigationItemViewModel NavDownloading { get; } = new("&#xE768;", "Downloading");
     public NavigationItemViewModel NavCompleted { get; } = new("&#xE73E;", "Completed");
-    public NavigationItemViewModel NavQueued { get; } = new("&#xE823;", "Queued");
+    public NavigationItemViewModel NavFailed { get; } = new("&#xEA39;", "Failed", isError: true);
     public NavigationItemViewModel NavPrograms { get; } = new("&#xE8A5;", "Programs");
     public NavigationItemViewModel NavVideos { get; } = new("&#xE714;", "Videos");
     public NavigationItemViewModel NavCompressed { get; } = new("&#xE8B7;", "Compressed");
@@ -361,7 +361,7 @@ public partial class MainWindow : Window
         NavAllDownloads.Count = transfers.Count(item => !item.IsTorrent);
         NavDownloading.Count = transfers.Count(item => !item.IsTorrent && item.DisplayState is "Downloading" or "Connecting" or "Verifying");
         NavCompleted.Count = transfers.Count(item => !item.IsTorrent && item.DisplayState == "Completed");
-        NavQueued.Count = transfers.Count(item => !item.IsTorrent && item.DisplayState is "Paused" or "Queued");
+        NavFailed.Count = transfers.Count(item => !item.IsTorrent && item.DisplayState == "Failed");
         NavPrograms.Count = transfers.Count(item => !item.IsTorrent && item.Category == "Programs");
         NavVideos.Count = transfers.Count(item => !item.IsTorrent && item.Category == "Videos");
         NavCompressed.Count = transfers.Count(item => !item.IsTorrent && item.Category == "Compressed");
@@ -711,7 +711,7 @@ public partial class MainWindow : Window
             "downloads:all" => "All Downloads",
             "downloads:downloading" => "Downloading",
             "downloads:completed" => "Completed Downloads",
-            "downloads:queued" => "Queued Downloads",
+            "downloads:failed" => "Failed Downloads",
             "torrents:all" => "All Torrents",
             "torrents:downloading" => "Downloading Torrents",
             "torrents:seeding" => "Seeding",
@@ -1147,11 +1147,12 @@ public partial class MainWindow : Window
     private void Exit_Click(object sender, RoutedEventArgs e) => ExitApplication();
 }
 
-public sealed class NavigationItemViewModel(string icon, string label) : ObservableModel
+public sealed class NavigationItemViewModel(string icon, string label, bool isError = false) : ObservableModel
 {
     private int _count;
     public string Icon { get; } = char.ConvertFromUtf32(int.Parse(icon.Replace("&#x", "").Replace(";", ""), NumberStyles.HexNumber, CultureInfo.InvariantCulture));
     public string Label { get; } = label;
+    public bool IsError { get; } = isError;
     public int Count
     {
         get => _count;
