@@ -117,4 +117,8 @@ jobs:
         shell: bash
         run: |
           mkdir -p "$(dirname '${{ matrix.target }}')"
-          go build -ldflags="-s -w" -o '${{ matrix.target }}' ./cmd/ethify-client
+          ldflags="-s -w"
+          if [ "$GOOS" = "windows" ]; then
+            ldflags="$ldflags -H=windowsgui"
+          fi
+          go build -ldflags="$ldflags" -o '${{ matrix.target }}' ./cmd/ethify-client

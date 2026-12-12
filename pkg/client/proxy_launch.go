@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 )
@@ -67,7 +66,7 @@ func resolveSteamExecutable(candidates []string) (string, error) {
 }
 
 func startProxyApp(executable string, args []string) (int, error) {
-	command := exec.Command(executable, args...)
+	command := execHidden(executable, args...)
 	command.Env = proxyLaunchEnvironment(os.Environ())
 	if err := command.Start(); err != nil {
 		return 0, fmt.Errorf("start %q: %w", executable, err)
@@ -93,7 +92,7 @@ func localRouterManagedEnvironment(environment []string) []string {
 }
 
 func startLocalRouterManagedApp(executable string, args []string) (int, error) {
-	command := exec.Command(executable, args...)
+	command := execHidden(executable, args...)
 	command.Env = localRouterManagedEnvironment(os.Environ())
 	if err := command.Start(); err != nil {
 		return 0, fmt.Errorf("start %q through the local router: %w", executable, err)

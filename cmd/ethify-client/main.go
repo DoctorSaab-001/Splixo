@@ -25,6 +25,10 @@ var (
 )
 
 func main() {
+	if err := configureFileLogging(); err != nil {
+		log.Printf("[Logging] Could not configure file logging: %v", err)
+	}
+
 	if hasArgument(os.Args[1:], "--cleanup-routes") {
 		if err := client.CleanupStaleLocalRouterRoutes(); err != nil {
 			fmt.Fprintf(os.Stderr, "Local-router route cleanup failed: %v\n", err)
@@ -91,6 +95,7 @@ func main() {
 			log.Fatalf("Failed to resolve executable path: %v", err)
 		}
 		cmd := exec.Command(exe, filteredArgs...)
+		hideChildWindow(cmd)
 		cmd.Stdin = nil
 		cmd.Stdout = nil
 		cmd.Stderr = nil

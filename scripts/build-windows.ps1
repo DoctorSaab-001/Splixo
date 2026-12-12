@@ -90,7 +90,7 @@ try {
         if ($LASTEXITCODE -ne 0) {
             throw "Splixo build failed."
         }
-        go build -tags production -trimpath "-ldflags=-s -w -X main.version=$Version" -o (Join-Path $StageDir "EthifyNativeHost.exe") ./cmd/ethify-client
+        go build -tags production -trimpath "-ldflags=-s -w -H=windowsgui -X main.version=$Version" -o (Join-Path $StageDir "EthifyNativeHost.exe") ./cmd/ethify-client
         if ($LASTEXITCODE -ne 0) {
             throw "Splixo Native Messaging host build failed."
         }

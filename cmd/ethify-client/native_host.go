@@ -117,6 +117,7 @@ func ensureEthifyService(extensionID string) (string, error) {
 		return "", fmt.Errorf("locate Splixo executable: %w", err)
 	}
 	command := exec.Command(executable, "--daemon", "--no-browser", "--service", "--http", address)
+	hideChildWindow(command)
 	command.Stdin = nil
 	command.Stdout = nil
 	command.Stderr = nil

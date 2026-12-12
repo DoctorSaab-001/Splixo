@@ -3,7 +3,6 @@
 package main
 
 import (
-	"log"
 	"os"
 	"syscall"
 )
@@ -24,7 +23,6 @@ func attachParentConsole() bool {
 		}
 		if stderr, err := os.OpenFile("CONOUT$", os.O_WRONLY, 0); err == nil {
 			os.Stderr = stderr
-			log.SetOutput(stderr)
 		}
 		return true
 	}
