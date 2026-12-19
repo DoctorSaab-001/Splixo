@@ -2400,3 +2400,140 @@ func TestStartPausedRejectsUnknownSizeStream(t *testing.T) {
 		t.Fatalf("queued tasks after rejecting unknown-size stream = %d, want 0", got)
 	}
 }
+
+func TestRunSingleAdapterFallbackFallsBackToWARPSystemStreamWhenAllAdaptersBlocked(t *testing.T) {
+	payload := []byte("single-stream-warp-fallback-payload")
+	var requests atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+		w.Header().Set("ETag", `"stream-v1"`)
+		_, _ = w.Write(payload)
+	}))
+	defer server.Close()
+
+	target, err := url.Parse(server.URL + "/stream.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	partPath := filepath.Join(dir, "stream.bin.part")
+	finalPath := filepath.Join(dir, "stream.bin")
+	file, err := os.OpenFile(partPath, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	blocked := DownloadNetwork{InterfaceIndex: 14, Name: "Wi-Fi", Address: "192.0.2.10"}
+	health := &downloadRouteHealth{}
+	health.markUnhealthy(target, blocked, &adapterAccessDeniedError{adapter: blocked.Name, err: syscall.Errno(10013)}, time.Now())
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	task := &downloadTask{
+		id:          "stream-warp-fallback",
+		name:        "stream.bin",
+		state:       "downloading",
+		size:        int64(len(payload)),
+		streaming:   true,
+		file:        file,
+		partPath:    partPath,
+		final:       finalPath,
+		target:      target.String(),
+		ctx:         ctx,
+		cancel:      cancel,
+		networks:    []*downloadNetworkMeter{{network: blocked}},
+		routeHealth: health,
+	}
+	manager := &DownloadManager{
+		outputDir:     dir,
+		resumeDir:     t.TempDir(),
+		tasks:         map[string]*downloadTask{task.id: task},
+		reserved:      map[string]struct{}{finalPath: {}},
+		routeHealth:   health,
+		newWARPClient: func() (*http.Client, error) { return server.Client(), nil },
+	}
+
+	manager.runSingleAdapterFallback(task, target)
+
+	if task.state != "completed" {
+		t.Fatalf("task.state = %q (err=%q), want completed via WARP system-route fallback", task.state, task.err)
+	}
+	if !task.singlePath.Load() {
+		t.Fatal("expected task.singlePath to be true after WARP stream fallback")
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("WARP fallback requests = %d, want 1", got)
+	}
+	actual, err := os.ReadFile(finalPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(actual, payload) {
+		t.Fatalf("downloaded payload = %q, want %q", actual, payload)
+	}
+}
+
+func TestRecoverDownloadWithStreamFallsBackToWARPSystemStreamWhenAllAdaptersBlocked(t *testing.T) {
+	payload := []byte("abcdefgh")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+		w.Header().Set("ETag", `"ranged-v1"`)
+		_, _ = w.Write(payload)
+	}))
+	defer server.Close()
+
+	target, err := url.Parse(server.URL + "/ranged.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	file, err := os.CreateTemp(dir, "recover-*.part")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if _, err := file.WriteAt(payload[:4], 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Truncate(int64(len(payload))); err != nil {
+		t.Fatal(err)
+	}
+
+	blocked := DownloadNetwork{InterfaceIndex: 14, Name: "Wi-Fi", Address: "192.0.2.10"}
+	health := &downloadRouteHealth{}
+	health.markUnhealthy(target, blocked, &adapterAccessDeniedError{adapter: blocked.Name, err: syscall.Errno(10013)}, time.Now())
+
+	task := &downloadTask{
+		id:          "recover-stream-warp",
+		name:        "ranged.bin",
+		target:      target.String(),
+		final:       filepath.Join(dir, "ranged.bin"),
+		file:        file,
+		ctx:         context.Background(),
+		size:        int64(len(payload)),
+		etag:        `"ranged-v1"`,
+		chunkSize:   4,
+		completed:   []bool{true, false},
+		networks:    []*downloadNetworkMeter{{network: blocked}},
+		routeHealth: health,
+	}
+	manager := &DownloadManager{
+		routeHealth:   health,
+		newWARPClient: func() (*http.Client, error) { return server.Client(), nil },
+	}
+
+	if err := manager.recoverDownloadWithStream(task, target); err != nil {
+		t.Fatalf("recoverDownloadWithStream() error = %v, want WARP system-route recovery", err)
+	}
+	if !task.singlePath.Load() {
+		t.Fatal("expected task.singlePath to be true after stream recovery fallback")
+	}
+	got, err := os.ReadFile(file.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("recovered payload = %q, want %q", got, payload)
+	}
+}

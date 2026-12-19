@@ -283,6 +283,7 @@ type DownloadManager struct {
 	retryStarted           bool
 	retryCancel            context.CancelFunc
 	verificationActive     bool
+	newWARPClient          func() (*http.Client, error)
 }
 
 func NewDownloadManager(outputDir string) *DownloadManager {
@@ -1803,26 +1804,37 @@ func (m *DownloadManager) runSingleAdapterFallback(task *downloadTask, target *u
 	m.finish(task, "completed", nil)
 }
 
+func (m *DownloadManager) warpSystemRouteClient() (*http.Client, error) {
+	if m != nil && m.newWARPClient != nil {
+		return m.newWARPClient()
+	}
+	return newWARPSystemRouteHTTPClient()
+}
+
+func (m *DownloadManager) openWARPStreamResponse(task *downloadTask, target *url.URL) (*http.Response, *http.Client, *downloadNetworkMeter, error) {
+	client, err := m.warpSystemRouteClient()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	request, err := http.NewRequestWithContext(task.ctx, http.MethodGet, target.String(), nil)
+	if err != nil {
+		client.CloseIdleConnections()
+		return nil, nil, nil, err
+	}
+	setDownloadRequestHeaders(request, task.headers)
+	request.Header.Set("Accept-Encoding", "identity")
+	response, err := doDownloadRequest(client, request)
+	if err != nil {
+		client.CloseIdleConnections()
+		return nil, nil, nil, err
+	}
+	meter := &downloadNetworkMeter{network: singlePathDownloadNetwork(), lastSample: time.Now()}
+	return response, client, meter, nil
+}
+
 func (m *DownloadManager) openBoundStreamResponse(task *downloadTask, target *url.URL) (*http.Response, *http.Client, *downloadNetworkMeter, error) {
 	if task.singlePath.Load() {
-		client, err := newWARPSystemRouteHTTPClient()
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		request, err := http.NewRequestWithContext(task.ctx, http.MethodGet, target.String(), nil)
-		if err != nil {
-			client.CloseIdleConnections()
-			return nil, nil, nil, err
-		}
-		setDownloadRequestHeaders(request, task.headers)
-		request.Header.Set("Accept-Encoding", "identity")
-		response, err := doDownloadRequest(client, request)
-		if err != nil {
-			client.CloseIdleConnections()
-			return nil, nil, nil, err
-		}
-		meter := &downloadNetworkMeter{network: singlePathDownloadNetwork(), lastSample: time.Now()}
-		return response, client, meter, nil
+		return m.openWARPStreamResponse(task, target)
 	}
 	var adapterErrors []error
 	for _, network := range task.networks {
@@ -1862,6 +1874,14 @@ func (m *DownloadManager) openBoundStreamResponse(task *downloadTask, target *ur
 	}
 	if len(adapterErrors) == 0 {
 		return nil, nil, nil, errors.New("no healthy selected adapter is available for this download")
+	}
+	if allErrorsAreAccessDenied(adapterErrors) {
+		response, client, meter, warpErr := m.openWARPStreamResponse(task, target)
+		if warpErr == nil {
+			task.singlePath.Store(true)
+			return response, client, meter, nil
+		}
+		return nil, nil, nil, fmt.Errorf("all selected adapters were blocked (%w) and a safe system route is unavailable: %w", errors.Join(adapterErrors...), warpErr)
 	}
 	return nil, nil, nil, fmt.Errorf("all selected adapters were blocked: %w", errors.Join(adapterErrors...))
 }
