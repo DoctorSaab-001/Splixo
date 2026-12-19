@@ -25,11 +25,20 @@ const (
 
 func nativeMessagingHostRequested(args []string) bool {
 	for _, arg := range args {
-		if arg == "--native-host" || strings.HasPrefix(arg, "--parent-window=") {
+		if arg == "--native-host" || strings.HasPrefix(arg, "--parent-window=") ||
+			strings.HasPrefix(arg, "chrome-extension://") && isNativeMessagingExtensionOrigin(arg) {
 			return true
 		}
 	}
 	return false
+}
+
+func isNativeMessagingExtensionOrigin(origin string) bool {
+	const prefix = "chrome-extension://"
+	if !strings.HasPrefix(origin, prefix) || !strings.HasSuffix(origin, "/") {
+		return false
+	}
+	return validNativeHostExtensionID(strings.TrimSuffix(strings.TrimPrefix(origin, prefix), "/"))
 }
 
 type nativeHostRequest struct {

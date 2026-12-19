@@ -20,7 +20,7 @@ Splixo focuses on practical controls and transparent network behavior: show meas
 
 ## Operating Context
 
-Splixo runs as a native desktop window on Windows, Linux, and macOS. The Go client hosts the dashboard locally, and the platform's embedded web view renders it (WebView2 on Windows, WebKit on macOS, and WebKitGTK on Linux). Linux builds require GTK and WebKitGTK development libraries. System-wide routing requires elevation or equivalent privileges and is off unless deliberately enabled.
+The Go client hosts Splixo's transfer and routing services locally. Each desktop platform uses native controls: WPF on Windows, GTK 3 on Linux, and SwiftUI/AppKit on macOS. The native interface talks to the Go service over loopback and does not use a WebView. System-wide routing requires elevation or equivalent privileges and is off unless deliberately enabled.
 
 ## Capabilities and Constraints
 
@@ -30,7 +30,7 @@ Splixo runs as a native desktop window on Windows, Linux, and macOS. The Go clie
 - Per-adapter traffic measurements where native platform counters are supported; per-process measurements are currently Windows-specific.
 - Optional system routing where a platform backend is available; routing distributes separate outbound flows across active physical adapters.
 - Chromium browser-extension support for handing supported downloads to Splixo.
-- A frameless native desktop window, system tray, notifications, and native file dialogs on supported desktop platforms.
+- A desktop window, system tray, notifications, and native file dialogs on supported desktop platforms; Windows uses WPF, Linux uses GTK 3, and macOS uses SwiftUI/AppKit.
 - No claim that a single arbitrary connection (such as one Steam transfer) is bonded across links; local routing distributes independent flows only.
 
 ## Brand Commitments

@@ -44,17 +44,19 @@ const (
 )
 
 type windowsLocalRouter struct {
-	mu          sync.Mutex
-	adapter     *WintunAdapter
-	stack       *stack.Stack
-	flows       *localFlowHandler
-	dispatch    *adapterDispatcher
-	routes      []string
-	ipv6Routes  []windows.MibIpForwardRow2
-	ipv6Enabled bool
-	lastErr     string
-	mutex       windows.Handle
-	rateCaps    map[int]uint64
+	mu                sync.Mutex
+	adapter           *WintunAdapter
+	stack             *stack.Stack
+	flows             *localFlowHandler
+	dispatch          *adapterDispatcher
+	routes            []windows.MibIpForwardRow2
+	ipv6Routes        []windows.MibIpForwardRow2
+	ipv6Enabled       bool
+	lastErr           string
+	mutex             windows.Handle
+	rateCaps          map[int]uint64
+	warpMonitorCancel context.CancelFunc
+	warpConflict      bool
 }
 
 func newLocalSystemRouter() localSystemRouter { return &windowsLocalRouter{} }
@@ -68,7 +70,16 @@ func (r *windowsLocalRouter) Enable() (returnErr error) {
 		}
 		return nil
 	}
+	conflict, conflictMessage, conflictErr := localRouterWARPConflict()
+	if conflictErr != nil {
+		r.lastErr = conflictErr.Error()
+		return conflictErr
+	}
 	if !windows.GetCurrentProcessToken().IsElevated() {
+		if conflict {
+			r.lastErr = conflictMessage
+			return errors.New(conflictMessage)
+		}
 		return errors.New("administrator permission is required to open or create the Wintun adapter and install system routes")
 	}
 
@@ -93,6 +104,20 @@ func (r *windowsLocalRouter) Enable() (returnErr error) {
 		}
 	}()
 
+	conflict, conflictMessage, conflictErr = localRouterWARPConflict()
+	if conflictErr != nil {
+		r.lastErr = conflictErr.Error()
+		return conflictErr
+	}
+	if conflict {
+		cleanupErr := cleanupStaleLocalRouterRoutes()
+		r.lastErr = conflictMessage
+		if cleanupErr != nil {
+			r.lastErr = fmt.Sprintf("%s Splixo route cleanup failed: %s", conflictMessage, redactDiagnosticText(cleanupErr.Error()))
+			return errors.Join(errors.New(conflictMessage), cleanupErr)
+		}
+		return errors.New(conflictMessage)
+	}
 	if err := cleanupStaleLocalRouterRoutes(); err != nil {
 		return fmt.Errorf("clean up routes from a previous local-router session: %w", err)
 	}
@@ -173,8 +198,11 @@ func (r *windowsLocalRouter) Enable() (returnErr error) {
 	if err := setLocalRouterIPv6Enabled(adapter.InterfaceIndex(), true); err != nil {
 		return fmt.Errorf("enable IPv6 on local router adapter: %w", err)
 	}
+	if err := localRouterWARPGuard(); err != nil {
+		return err
+	}
 
-	retainRouter := func(routes []string, ipv6Routes []windows.MibIpForwardRow2, cause error) {
+	retainRouter := func(routes []windows.MibIpForwardRow2, ipv6Routes []windows.MibIpForwardRow2, cause error) {
 		r.adapter = adapter
 		r.stack = tunnelStack
 		r.flows = handler
@@ -196,13 +224,7 @@ func (r *windowsLocalRouter) Enable() (returnErr error) {
 		return fmt.Errorf("install local IPv6 routes: %w", err)
 	}
 
-	addRoute := func(prefix string, ifIndex uint32) error {
-		return runNetsh(fmt.Sprintf("interface ipv4 add route prefix=%s interface=%d metric=5 store=active", prefix, ifIndex))
-	}
-	deleteRoute := func(prefix string, ifIndex uint32) error {
-		return runNetsh(fmt.Sprintf("interface ipv4 delete route prefix=%s interface=%d store=active", prefix, ifIndex))
-	}
-	installed, err := installLocalDefaultRoutes(adapter.InterfaceIndex(), addRoute, deleteRoute)
+	installed, err := installLocalIPv4DefaultRoutes(adapter.InterfaceIndex(), createIPv6Route, deleteIPv4Route)
 	if err != nil {
 		if len(installed) > 0 {
 			retainRouter(installed, ipv6Routes, err)
@@ -216,6 +238,17 @@ func (r *windowsLocalRouter) Enable() (returnErr error) {
 		return fmt.Errorf("install local system routes: %w", err)
 	}
 
+	if err := localRouterWARPGuard(); err != nil {
+		remainingIPv4, rollbackIPv4Err := removeLocalIPv4Routes(installed, deleteIPv4Route)
+		remainingIPv6, rollbackIPv6Err := removeLocalIPv6Routes(ipv6Routes, deleteIPv6Route)
+		rollbackErr := errors.Join(rollbackIPv4Err, rollbackIPv6Err)
+		if len(remainingIPv4) > 0 || len(remainingIPv6) > 0 {
+			retainRouter(remainingIPv4, remainingIPv6, errors.Join(err, rollbackErr))
+			return errors.Join(err, rollbackErr)
+		}
+		return err
+	}
+
 	r.adapter = adapter
 	r.stack = tunnelStack
 	r.flows = handler
@@ -224,29 +257,40 @@ func (r *windowsLocalRouter) Enable() (returnErr error) {
 	r.ipv6Routes = ipv6Routes
 	r.ipv6Enabled = routerIPv6Enabled
 	r.lastErr = ""
+	r.warpConflict = false
 	cleanupAdapter = false
 	cleanupRuntime = false
 	keepMutex = true
+	r.startWARPMonitorLocked()
 	log.Printf("[Local Router] Enabled on Wintun interface %d across %d adapters", adapter.InterfaceIndex(), len(networks))
 	return nil
 }
 
 func (r *windowsLocalRouter) Disable() error {
+	return r.disable(false)
+}
+
+func (r *windowsLocalRouter) disable(fromWARPMonitor bool) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if !fromWARPMonitor && r.warpMonitorCancel != nil {
+		r.warpMonitorCancel()
+		r.warpMonitorCancel = nil
+	}
 	if r.adapter == nil {
+		if !fromWARPMonitor {
+			r.lastErr = ""
+			r.warpConflict = false
+		}
 		return nil
 	}
 
-	remaining := make([]string, 0, len(r.routes))
+	remainingIPv4, ipv4Err := removeLocalIPv4Routes(r.routes, deleteIPv4Route)
+	r.routes = remainingIPv4
 	var routeErrors []error
-	for _, prefix := range r.routes {
-		if err := runNetsh(fmt.Sprintf("interface ipv4 delete route prefix=%s interface=%d store=active", prefix, r.adapter.InterfaceIndex())); err != nil {
-			remaining = append(remaining, prefix)
-			routeErrors = append(routeErrors, fmt.Errorf("remove local system route %s: %w", prefix, err))
-		}
+	if ipv4Err != nil {
+		routeErrors = append(routeErrors, ipv4Err)
 	}
-	r.routes = remaining
 	remainingIPv6, ipv6Err := removeLocalIPv6Routes(r.ipv6Routes, deleteIPv6Route)
 	r.ipv6Routes = remainingIPv6
 	if ipv6Err != nil {
@@ -281,7 +325,10 @@ func (r *windowsLocalRouter) Disable() error {
 	}
 	r.adapter = nil
 	r.dispatch = nil
-	r.lastErr = ""
+	if !fromWARPMonitor {
+		r.lastErr = ""
+		r.warpConflict = false
+	}
 	if r.mutex != 0 {
 		if err := windows.CloseHandle(r.mutex); err != nil {
 			r.lastErr = fmt.Sprintf("release local-router instance lock: %v", err)
@@ -290,6 +337,68 @@ func (r *windowsLocalRouter) Disable() error {
 		r.mutex = 0
 	}
 	return nil
+}
+
+func (r *windowsLocalRouter) startWARPMonitorLocked() {
+	ctx, cancel := context.WithCancel(context.Background())
+	r.warpMonitorCancel = cancel
+	go r.monitorWARP(ctx)
+}
+
+func (r *windowsLocalRouter) monitorWARP(ctx context.Context) {
+	ticker := time.NewTicker(localRouterAdapterMonitorInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		conflict, message, err := localRouterWARPConflict()
+		if err != nil || !conflict {
+			continue
+		}
+		if disableErr := r.disable(true); disableErr != nil {
+			r.mu.Lock()
+			r.warpConflict = true
+			r.lastErr = fmt.Sprintf("%s Router cleanup failed: %s", message, redactDiagnosticText(disableErr.Error()))
+			r.mu.Unlock()
+			continue
+		}
+		r.mu.Lock()
+		r.warpConflict = true
+		r.lastErr = message
+		r.mu.Unlock()
+
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+			status, statusErr := cloudflareWARPStatus()
+			if statusErr != nil || !status.CloudflareWARPStateKnown {
+				continue
+			}
+			if status.CloudflareWARPConnected {
+				if _, connectedMessage, conflictErr := localRouterWARPConflict(); conflictErr == nil {
+					r.mu.Lock()
+					r.lastErr = connectedMessage
+					r.mu.Unlock()
+				}
+				continue
+			}
+			if status.CloudflareWARPConnecting {
+				continue
+			}
+			r.mu.Lock()
+			r.warpConflict = false
+			r.lastErr = ""
+			r.warpMonitorCancel = nil
+			r.mu.Unlock()
+			return
+		}
+	}
 }
 
 func (r *windowsLocalRouter) SetAdapterRateLimits(limits map[int]uint64) error {

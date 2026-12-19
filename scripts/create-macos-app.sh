@@ -4,9 +4,14 @@ set -e
 SRC_BIN="$1"
 DEST_DIR="$2"
 VER="${3:-1.3.0}"
+NATIVE_UI_BIN="${4:-}"
 
-if [ -z "$SRC_BIN" ] || [ -z "$DEST_DIR" ]; then
-    echo "Usage: $0 <src_binary> <dest_dir> [version]"
+if [ -z "$SRC_BIN" ] || [ -z "$DEST_DIR" ] || [ -z "$NATIVE_UI_BIN" ]; then
+    echo "Usage: $0 <client_binary> <dest_dir> <version> <native_ui_binary>"
+    exit 1
+fi
+if [ ! -f "$SRC_BIN" ] || [ ! -f "$NATIVE_UI_BIN" ]; then
+    echo "Both the client and native UI binaries must exist." >&2
     exit 1
 fi
 
@@ -16,6 +21,8 @@ mkdir -p "${APP_DIR}/Contents/Resources"
 
 cp "$SRC_BIN" "${APP_DIR}/Contents/MacOS/ethify-client"
 chmod +x "${APP_DIR}/Contents/MacOS/ethify-client"
+cp "$NATIVE_UI_BIN" "${APP_DIR}/Contents/MacOS/SplixoNative"
+chmod +x "${APP_DIR}/Contents/MacOS/SplixoNative"
 
 cat << EOF > "${APP_DIR}/Contents/Info.plist"
 <?xml version="1.0" encoding="UTF-8"?>
@@ -37,7 +44,7 @@ cat << EOF > "${APP_DIR}/Contents/Info.plist"
     <key>CFBundleVersion</key>
     <string>${VER}</string>
     <key>LSMinimumSystemVersion</key>
-    <string>11.0</string>
+    <string>12.0</string>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>LSUIElement</key>

@@ -25,6 +25,18 @@ internal sealed class SplixoApi : IDisposable
     public Task<T> GetAsync<T>(string path, CancellationToken cancellationToken = default) =>
         SendAsync<T>(HttpMethod.Get, path, null, cancellationToken);
 
+    public async Task<T?> GetOptionalAsync<T>(string path, CancellationToken cancellationToken = default) where T : class
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, path);
+        using var response = await _http.SendAsync(request, cancellationToken);
+        var content = await response.Content.ReadAsStringAsync(cancellationToken);
+        if (!response.IsSuccessStatusCode)
+            throw new SplixoApiException($"Request to {path} failed ({(int)response.StatusCode}).", null);
+        if (string.IsNullOrWhiteSpace(content) || string.Equals(content.Trim(), "null", StringComparison.Ordinal))
+            return null;
+        return JsonSerializer.Deserialize<T>(content, JsonOptions);
+    }
+
     public Task<T> PostAsync<T>(string path, object body, CancellationToken cancellationToken = default) =>
         SendAsync<T>(HttpMethod.Post, path, body, cancellationToken);
 

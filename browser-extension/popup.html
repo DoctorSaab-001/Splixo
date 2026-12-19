@@ -6,7 +6,9 @@
     <title>Splixo Download Catcher</title>
     <style>
       body {
-        width: 280px;
+        width: 360px;
+        max-height: 580px;
+        overflow-y: auto;
         margin: 0;
         padding: 16px;
         color: #e3ebf4;
@@ -21,7 +23,24 @@
       .filter input { width: 100%; padding: 8px; border: 1px solid #334154; border-radius: 6px; color: #e3ebf4; background: #0c121c; font: inherit; }
       textarea { width: 100%; min-height: 54px; resize: vertical; padding: 8px; border: 1px solid #334154; border-radius: 6px; color: #e3ebf4; background: #0c121c; font: inherit; }
       button { padding: 8px 11px; border: 0; border-radius: 6px; color: #08120e; background: #20d68e; font-weight: 700; cursor: pointer; }
+      button:focus-visible { outline: 2px solid #9deccd; outline-offset: 2px; }
+      button:disabled { cursor: wait; opacity: 0.6; }
+      #duplicate-choices { margin-top: 16px; padding-top: 14px; border-top: 1px solid #334154; }
+      #duplicate-choices h2 { margin: 0 0 6px; font-size: 14px; }
+      .duplicate-choice-copy, .duplicate-item p { margin: 0 0 10px; font-size: 11px; }
+      #duplicate-list { display: grid; gap: 12px; }
+      .duplicate-item { padding: 10px; border: 1px solid #334154; border-radius: 6px; background: #0c121c; }
+      .duplicate-item h3 { margin: 0 0 4px; overflow-wrap: anywhere; font-size: 12px; }
+      .duplicate-item p { color: #9aa8b8; }
+      .duplicate-actions { display: grid; gap: 6px; }
+      .duplicate-actions button { width: 100%; text-align: left; }
+      .duplicate-actions .secondary { color: #dce5ef; border: 1px solid #3a4a60; background: #172231; }
+      .duplicate-actions button:disabled { color: #8997a8; background: #19212c; border-color: #293545; }
+      .duplicate-expires { display: block; margin-top: 8px; color: #9aa8b8; font-size: 10px; }
       #status { min-height: 34px; margin-bottom: 0; font-size: 11px; }
+      #diagnostics { margin-top: 8px; color: #9aa8b8; font-size: 10px; }
+      #diagnostics summary { cursor: pointer; }
+      #diagnostic-detail { max-height: 120px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: #c1ccd8; }
     </style>
   </head>
   <body>
@@ -37,7 +56,16 @@
       <textarea id="excluded-sites" aria-label="Excluded sites"></textarea>
     </label>
     <button id="save" type="button">Save filter</button>
+    <section id="duplicate-choices" aria-labelledby="duplicate-heading" hidden>
+      <h2 id="duplicate-heading">Choose how to handle this duplicate</h2>
+      <p class="duplicate-choice-copy">The browser download keeps running until you choose an action.</p>
+      <div id="duplicate-list"></div>
+    </section>
     <p id="status" role="status">Hold Alt while starting a browser download to bypass Splixo. Use * to catch every file type.</p>
+    <details id="diagnostics" hidden>
+      <summary>Technical details (sensitive values redacted)</summary>
+      <pre id="diagnostic-detail"></pre>
+    </details>
     <script src="popup.js"></script>
   </body>
 </html>

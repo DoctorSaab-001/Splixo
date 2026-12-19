@@ -112,7 +112,7 @@ func TestDirectDownloadAPIReportsCrossProtocolTorrentCandidate(t *testing.T) {
 	}
 }
 
-func TestBrowserDuplicateHandoffQueuesEveryCompletedItemPrompt(t *testing.T) {
+func TestBrowserDuplicateHandoffReusesCompletedTransfer(t *testing.T) {
 	directory := t.TempDir()
 	const extensionID = "abcdefghijklmnopabcdefghijklmnop"
 	manager := &DownloadManager{tasks: map[string]*downloadTask{
@@ -142,69 +142,90 @@ func TestBrowserDuplicateHandoffQueuesEveryCompletedItemPrompt(t *testing.T) {
 		t.Fatalf("browser create CORS origin = %q", got)
 	}
 
-	for index := 0; index < 2; index++ {
-		post := httptest.NewRequest(http.MethodPost, "/api/browser-downloads/pending", strings.NewReader(
-			`{"url":"https://mirror.example/archive.zip","filename":"archive.zip","size":100}`,
-		))
-		post.Header.Set("Origin", "chrome-extension://"+extensionID)
-		accepted := httptest.NewRecorder()
-		withLocalRequestGuardExtensionCheck(http.HandlerFunc(server.handleBrowserDuplicateHandoff), extensionRegistered).
-			ServeHTTP(accepted, post)
-		if accepted.Code != http.StatusAccepted {
-			t.Fatalf("handoff %d queue status = %d, want %d: %s", index, accepted.Code, http.StatusAccepted, accepted.Body.String())
-		}
+	post := httptest.NewRequest(http.MethodPost, "/api/browser-downloads/pending", duplicateTestBody(t, map[string]any{
+		"url":              "https://mirror.example/archive.zip",
+		"filename":         "archive.zip",
+		"size":             100,
+		"interfaceIndices": []int{1},
+	}))
+	post.Header.Set("Origin", "chrome-extension://"+extensionID)
+	accepted := httptest.NewRecorder()
+	withLocalRequestGuardExtensionCheck(http.HandlerFunc(server.handleBrowserDuplicateHandoff), extensionRegistered).
+		ServeHTTP(accepted, post)
+	if accepted.Code != http.StatusOK {
+		t.Fatalf("handoff resolution status = %d, want %d: %s", accepted.Code, http.StatusOK, accepted.Body.String())
+	}
+	var notice browserDuplicateNotice
+	if err := json.Unmarshal(accepted.Body.Bytes(), &notice); err != nil {
+		t.Fatalf("decode duplicate resolution: %v", err)
+	}
+	if notice.ID != "completed" || notice.Action != "already_completed" || notice.State != "completed" {
+		t.Fatalf("duplicate resolution = %+v; want already-completed notice", notice)
 	}
 
-	for index := 0; index < 2; index++ {
-		get := httptest.NewRequest(http.MethodGet, "/api/browser-downloads/pending", nil)
-		response := httptest.NewRecorder()
-		server.handleBrowserDuplicateHandoff(response, get)
-		var handoff *browserDuplicateHandoff
-		if err := json.Unmarshal(response.Body.Bytes(), &handoff); err != nil {
-			t.Fatalf("decode browser handoff %d: %v", index, err)
-		}
-		if handoff == nil || len(handoff.Matches) != 1 || handoff.Matches[0].ID != "completed" {
-			t.Fatalf("handoff %d = %+v; want the completed item prompt", index, handoff)
-		}
+	get := httptest.NewRequest(http.MethodGet, "/api/browser-downloads/pending", nil)
+	response := httptest.NewRecorder()
+	server.handleBrowserDuplicateHandoff(response, get)
+	var queued *browserDuplicateNotice
+	if err := json.Unmarshal(response.Body.Bytes(), &queued); err != nil {
+		t.Fatalf("decode queued notification: %v", err)
 	}
-
-	empty := httptest.NewRecorder()
-	server.handleBrowserDuplicateHandoff(empty, httptest.NewRequest(http.MethodGet, "/api/browser-downloads/pending", nil))
-	if strings.TrimSpace(empty.Body.String()) != "null" {
-		t.Fatalf("queue should be empty after both prompts, got %q", empty.Body.String())
+	if queued == nil || queued.ID != "completed" || queued.Action != "already_completed" {
+		t.Fatalf("queued notification = %+v; want completed duplicate notice", queued)
 	}
 }
 
-func TestBrowserDuplicateHandoffQueuesMagnetTorrentPrompt(t *testing.T) {
+func TestBrowserDuplicateHandoffLeavesAmbiguousFilenameMatchRunning(t *testing.T) {
+	manager := &DownloadManager{tasks: map[string]*downloadTask{
+		"first": {
+			id: "first", name: "archive.zip", target: "https://one.example/archive.zip",
+			size: 100, state: "completed", addedAt: time.Now(),
+		},
+		"second": {
+			id: "second", name: "archive.zip", target: "https://two.example/archive.zip",
+			size: 100, state: "completed", addedAt: time.Now().Add(time.Second),
+		},
+	}}
+	server := &UIServer{downloads: manager}
+	post := httptest.NewRequest(http.MethodPost, "/api/browser-downloads/pending", duplicateTestBody(t, map[string]any{
+		"url":              "https://mirror.example/archive.zip",
+		"filename":         "archive.zip",
+		"size":             100,
+		"interfaceIndices": []int{1},
+	}))
+	response := httptest.NewRecorder()
+	server.handleBrowserDuplicateHandoff(response, post)
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("ambiguous filename match status = %d, want %d: %s", response.Code, http.StatusNotFound, response.Body.String())
+	}
+}
+
+func TestBrowserDuplicateHandoffReusesActiveMagnetTorrent(t *testing.T) {
 	const source = "magnet:?xt=urn:btih:1111111111111111111111111111111111111111"
 	downloads := &DownloadManager{tasks: make(map[string]*downloadTask)}
 	torrents := &TorrentManager{tasks: map[string]*torrentTask{
 		"existing": {
 			id: "existing", name: "bundle", source: source,
-			state: "paused", infoHashes: torrentInfoHashesFromSource(source),
+			state: "downloading", infoHashes: torrentInfoHashesFromSource(source),
 		},
 	}}
 	connectTransferManagers(downloads, torrents)
 	server := &UIServer{downloads: downloads}
 
 	post := httptest.NewRequest(http.MethodPost, "/api/browser-downloads/pending", strings.NewReader(
-		`{"url":"`+source+`","filename":"bundle","size":0}`,
+		`{"url":"`+source+`","filename":"bundle","size":0,"interfaceIndices":[1]}`,
 	))
 	accepted := httptest.NewRecorder()
 	server.handleBrowserDuplicateHandoff(accepted, post)
-	if accepted.Code != http.StatusAccepted {
-		t.Fatalf("magnet handoff status = %d, want %d: %s", accepted.Code, http.StatusAccepted, accepted.Body.String())
+	if accepted.Code != http.StatusOK {
+		t.Fatalf("magnet handoff status = %d, want %d: %s", accepted.Code, http.StatusOK, accepted.Body.String())
 	}
-
-	response := httptest.NewRecorder()
-	server.handleBrowserDuplicateHandoff(response, httptest.NewRequest(http.MethodGet, "/api/browser-downloads/pending", nil))
-	var handoff *browserDuplicateHandoff
-	if err := json.Unmarshal(response.Body.Bytes(), &handoff); err != nil {
-		t.Fatalf("decode magnet handoff: %v", err)
+	var notice browserDuplicateNotice
+	if err := json.Unmarshal(accepted.Body.Bytes(), &notice); err != nil {
+		t.Fatalf("decode torrent duplicate response: %v", err)
 	}
-	if handoff == nil || handoff.Kind != "torrent" || len(handoff.Matches) != 1 ||
-		handoff.Matches[0].Kind != "torrent" || handoff.Matches[0].ID != "existing" {
-		t.Fatalf("magnet handoff = %+v, want torrent kind and existing torrent match", handoff)
+	if notice.Kind != "torrent" || notice.ID != "existing" || notice.Action != "already_active" {
+		t.Fatalf("torrent duplicate notice = %+v, want the active existing torrent", notice)
 	}
 }
 

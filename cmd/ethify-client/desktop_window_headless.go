@@ -1,4 +1,4 @@
-//go:build (linux || darwin) && !cgo
+//go:build (linux || darwin) && headless && !wailsdesktop
 
 package main
 
@@ -7,9 +7,8 @@ import (
 	"os"
 )
 
-// openDesktopWindow provides a compile-safe headless fallback for CGO-disabled
-// Linux and macOS builds (for example cross-compilation and CI). Native
-// desktop builds are produced with cgo enabled and use desktop_window.go.
+// openDesktopWindow provides an explicit headless fallback for CI and service
+// builds that do not package a native desktop frontend.
 func openDesktopWindow(dashboardURL string, _ bool, _ string, _ ...<-chan os.Signal) {
 	log.Printf("[Desktop] Native shell unavailable in this headless build; dashboard: %s", dashboardURL)
 }

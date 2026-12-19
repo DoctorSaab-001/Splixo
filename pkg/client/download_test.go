@@ -24,85 +24,327 @@ import (
 	"time"
 )
 
-func TestDialBoundWithAccessFallbackNeverUnbinds(t *testing.T) {
-	for _, testErr := range []error{
-		syscall.Errno(10013),
-		errors.New("An attempt was made to access a socket in a way forbidden by its access permissions."),
-	} {
-		fallbackCalled := false
-		conn, err := dialBoundWithAccessFallback(
-			context.Background(),
-			"tcp4",
-			"example.test:443",
-			func(context.Context, string, string) (net.Conn, error) {
-				return nil, testErr
-			},
-			func(context.Context, string, string) (net.Conn, error) {
-				fallbackCalled = true
-				left, _ := net.Pipe()
-				return left, nil
-			},
-		)
-		if conn != nil {
-			_ = conn.Close()
-			t.Fatal("unexpected connection after binding failed")
+func TestWSAEACCESFailsOverAndCoolsAdapterWithoutUnboundFallback(t *testing.T) {
+	target, err := url.Parse("https://downloads.example/file.zip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	health := &downloadRouteHealth{}
+	task := &downloadTask{ctx: context.Background(), routeHealth: health}
+	routes := []downloadRangeRoute{
+		{meter: &downloadNetworkMeter{network: DownloadNetwork{InterfaceIndex: 14, Name: "Wi-Fi"}}},
+		{meter: &downloadNetworkMeter{network: DownloadNetwork{InterfaceIndex: 19, Name: "Ethernet"}}},
+	}
+	attempts := map[int]int{}
+	unboundFallbacks := 0
+	fetch := func(_ *http.Client, _ *url.URL, meter *downloadNetworkMeter, _, _ int64) error {
+		index := meter.network.InterfaceIndex
+		if index == 0 {
+			unboundFallbacks++
+			return errors.New("unbound dial must not be attempted")
 		}
-		if !errors.Is(err, testErr) {
-			t.Fatalf("bound dial error = %v, want %v", err, testErr)
+		attempts[index]++
+		if index == 14 {
+			return &adapterAccessDeniedError{adapter: meter.network.Name, err: syscall.Errno(10013)}
 		}
-		if fallbackCalled {
-			t.Fatal("adapter-bound dial fell back to an unbound socket")
+		return nil
+	}
+
+	for attempt := 0; attempt < 2; attempt++ {
+		if err := task.fetchRangeWithFallbackUsing(routes, 0, target, 0, 0, fetch); err != nil {
+			t.Fatalf("fetch %d failed: %v", attempt+1, err)
 		}
+	}
+	if attempts[14] != 1 {
+		t.Fatalf("blocked Wi-Fi attempts = %d, want 1 total before cooldown", attempts[14])
+	}
+	if attempts[19] != 2 {
+		t.Fatalf("Ethernet failover attempts = %d, want 2", attempts[19])
+	}
+	if unboundFallbacks != 0 {
+		t.Fatalf("unbound fallback attempts = %d, want 0", unboundFallbacks)
 	}
 }
 
-func TestDialBoundWithAccessFallbackPreservesOtherErrors(t *testing.T) {
-	wantErr := errors.New("connection refused")
-	fallbackCalled := false
-	_, err := dialBoundWithAccessFallback(
-		context.Background(),
-		"tcp4",
-		"example.test:443",
-		func(context.Context, string, string) (net.Conn, error) {
-			return nil, wantErr
-		},
-		func(context.Context, string, string) (net.Conn, error) {
-			fallbackCalled = true
-			return nil, nil
-		},
-	)
-	if !errors.Is(err, wantErr) {
-		t.Fatalf("dial error = %v, want %v", err, wantErr)
+func TestWARPSystemRouteRecoveryContinuesWithMissingRanges(t *testing.T) {
+	const payload = "abcdefgh"
+	var requestedRanges []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rangeHeader := r.Header.Get("Range")
+		requestedRanges = append(requestedRanges, rangeHeader)
+		var start, end int
+		if _, err := fmt.Sscanf(rangeHeader, "bytes=%d-%d", &start, &end); err != nil {
+			t.Errorf("unexpected full-body request: %q", rangeHeader)
+			http.Error(w, "range required", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("ETag", `"v1"`)
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = io.WriteString(w, payload[start:end+1])
+	}))
+	defer server.Close()
+
+	file, err := os.CreateTemp(t.TempDir(), "partial-*.part")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if fallbackCalled {
-		t.Fatal("fallback ran for a non-access error")
+	defer file.Close()
+	if _, err := file.WriteAt([]byte(payload[:4]), 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Truncate(int64(len(payload))); err != nil {
+		t.Fatal(err)
+	}
+	task := &downloadTask{
+		file:       file,
+		id:         "warp-range-resume",
+		target:     server.URL + "/file.bin",
+		final:      filepath.Join(filepath.Dir(file.Name()), "file.bin"),
+		resumePath: filepath.Join(filepath.Dir(file.Name()), "resume.json"),
+		ctx:        context.Background(),
+		size:       int64(len(payload)),
+		etag:       `"v1"`,
+		chunkSize:  4,
+		completed:  []bool{true, false},
+	}
+	task.downloaded.Store(4)
+	target, err := url.Parse(server.URL + "/file.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := &DownloadManager{}
+	if err := manager.recoverDownloadWithWARPSystemRouteUsing(task, target, server.Client()); err != nil {
+		t.Fatalf("recoverDownloadWithWARPSystemRouteUsing() error = %v", err)
+	}
+	got, err := os.ReadFile(file.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != payload {
+		t.Fatalf("recovered file = %q, want %q", got, payload)
+	}
+	if len(requestedRanges) != 2 || requestedRanges[0] != "bytes=0-0" || requestedRanges[1] != "bytes=4-7" {
+		t.Fatalf("requested ranges = %v, want probe plus only missing range", requestedRanges)
+	}
+	if !task.singlePath.Load() || len(task.networks) != 1 || task.networks[0].network.Name != "Single path" {
+		t.Fatal("recovery did not record the single-path transfer mode")
+	}
+}
+
+func TestWARPSystemRouteRecoveryRestartsWhenValidatorChanges(t *testing.T) {
+	const payload = "NEWVALUE"
+	var requestedRanges []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rangeHeader := r.Header.Get("Range")
+		requestedRanges = append(requestedRanges, rangeHeader)
+		var start, end int
+		if _, err := fmt.Sscanf(rangeHeader, "bytes=%d-%d", &start, &end); err != nil {
+			t.Errorf("unexpected full-body request: %q", rangeHeader)
+			http.Error(w, "range required", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("ETag", `"v2"`)
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = io.WriteString(w, payload[start:end+1])
+	}))
+	defer server.Close()
+
+	file, err := os.CreateTemp(t.TempDir(), "partial-*.part")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if _, err := file.WriteAt([]byte("old-data"), 0); err != nil {
+		t.Fatal(err)
+	}
+	task := &downloadTask{
+		file:       file,
+		id:         "warp-range-restart",
+		target:     server.URL + "/file.bin",
+		final:      filepath.Join(filepath.Dir(file.Name()), "file.bin"),
+		resumePath: filepath.Join(filepath.Dir(file.Name()), "resume.json"),
+		ctx:        context.Background(),
+		size:       8,
+		etag:       `"v1"`,
+		chunkSize:  4,
+		completed:  []bool{true, false},
+	}
+	task.downloaded.Store(4)
+	target, err := url.Parse(server.URL + "/file.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := &DownloadManager{}
+	if err := manager.recoverDownloadWithWARPSystemRouteUsing(task, target, server.Client()); err != nil {
+		t.Fatalf("recoverDownloadWithWARPSystemRouteUsing() error = %v", err)
+	}
+	got, err := os.ReadFile(file.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != payload {
+		t.Fatalf("recovered file = %q, want clean restart %q", got, payload)
+	}
+	if len(requestedRanges) != 3 || requestedRanges[0] != "bytes=0-0" ||
+		requestedRanges[1] != "bytes=0-3" || requestedRanges[2] != "bytes=4-7" {
+		t.Fatalf("requested ranges = %v, want a probe and a full safe restart", requestedRanges)
+	}
+}
+
+func TestDownloadAdapterCooldownExpires(t *testing.T) {
+	target, err := url.Parse("https://downloads.example/file.zip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	network := DownloadNetwork{InterfaceIndex: 14, Name: "Wi-Fi"}
+	health := &downloadRouteHealth{}
+	now := time.Now()
+	health.markUnhealthy(target, network, &adapterAccessDeniedError{adapter: network.Name, err: syscall.Errno(10013)}, now)
+	if _, ok := health.failure(target, network, now.Add(time.Second)); !ok {
+		t.Fatal("adapter was not marked unhealthy during its cooldown")
+	}
+	if _, ok := health.failure(target, network, now.Add(downloadAdapterCooldown+time.Second)); ok {
+		t.Fatal("adapter remained unhealthy after its cooldown expired")
 	}
 }
 
 func TestUserFacingDownloadError(t *testing.T) {
 	tests := []struct {
-		name string
-		err  error
-		want string
+		name        string
+		err         error
+		want        string
+		wantContain string
 	}{
 		{
-			name: "Windows access denied",
-			err:  fmt.Errorf("dial tcp4 192.0.2.1:0->198.51.100.2:443: %w", syscall.Errno(10013)),
-			want: "Blocked by Windows Firewall or security software. Use Options > Network / Diagnostics > Allow in Windows Firewall.",
+			name:        "Windows access denied",
+			err:         &adapterAccessDeniedError{adapter: "Wi-Fi", err: fmt.Errorf("dial tcp4 192.0.2.1:0->198.51.100.2:443: %w", syscall.Errno(10013))},
+			wantContain: `Windows or a security/VPN filter blocked adapter "Wi-Fi" (WSAEACCES (10013))`,
+			want:        "adapter",
 		},
 		{
-			name: "socket permissions message",
-			err:  errors.New("dial tcp4: access permissions"),
-			want: "Blocked by Windows Firewall or security software. Use Options > Network / Diagnostics > Allow in Windows Firewall.",
+			name:        "socket permissions message",
+			err:         errors.New("dial tcp4: access permissions"),
+			wantContain: "Windows or a security/VPN filter blocked adapter",
+			want:        "WSAEACCES (10013)",
 		},
 		{name: "unrelated error", err: errors.New("connection refused"), want: "connection refused"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if got := userFacingDownloadError(test.err); got != test.want {
-				t.Fatalf("userFacingDownloadError() = %q, want %q", got, test.want)
+			got := userFacingDownloadError(test.err)
+			if test.wantContain != "" && !strings.Contains(got, test.wantContain) {
+				t.Fatalf("userFacingDownloadError() = %q, want it to contain %q", got, test.wantContain)
+			}
+			if !strings.Contains(got, test.want) {
+				t.Fatalf("userFacingDownloadError() = %q, want it to contain original error %q", got, test.want)
+			}
+			if strings.Contains(got, "192.0.2.1") || strings.Contains(got, "198.51.100.2") {
+				t.Fatalf("user-facing error leaked socket addresses: %q", got)
 			}
 		})
+	}
+}
+
+func TestUserFacingDownloadErrorNamesBlockedAdapterWithoutWARPWarning(t *testing.T) {
+	err := &adapterAccessDeniedError{adapter: "Wi-Fi", err: syscall.Errno(10013)}
+	got := userFacingDownloadError(err)
+	for _, want := range []string{
+		`adapter "Wi-Fi"`,
+		"WSAEACCES (10013)",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("userFacingDownloadError() = %q, want it to contain %q", got, want)
+		}
+	}
+	if strings.Contains(got, "Cloudflare WARP") {
+		t.Fatalf("download error contains a WARP warning: %q", got)
+	}
+}
+
+func TestNetworkBindingStatusTracksWARPWithoutDownloaderWarning(t *testing.T) {
+	tests := []struct {
+		name               string
+		servicePresent     bool
+		adapterPresent     bool
+		adapterActive      bool
+		cliConnected       bool
+		cliConnecting      bool
+		stateKnown         bool
+		wantDetected       bool
+		wantConnected      bool
+		wantConnecting     bool
+		wantRouterConflict bool
+	}{
+		{
+			name:           "installed but disconnected",
+			servicePresent: true,
+			stateKnown:     true,
+			wantDetected:   true,
+		},
+		{
+			name:           "adapter present but inactive",
+			servicePresent: true,
+			adapterPresent: true,
+			stateKnown:     true,
+			wantDetected:   true,
+		},
+		{
+			name:               "connected",
+			servicePresent:     true,
+			adapterPresent:     true,
+			adapterActive:      true,
+			cliConnected:       true,
+			stateKnown:         true,
+			wantDetected:       true,
+			wantConnected:      true,
+			wantRouterConflict: true,
+		},
+		{
+			name:               "connecting",
+			servicePresent:     true,
+			adapterPresent:     true,
+			adapterActive:      true,
+			cliConnecting:      true,
+			stateKnown:         true,
+			wantDetected:       true,
+			wantConnecting:     true,
+			wantRouterConflict: true,
+		},
+		{
+			name:          "unknown state is not treated as connecting",
+			cliConnecting: true,
+			stateKnown:    false,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got := networkBindingStatusFor(test.servicePresent, test.adapterPresent, test.adapterActive, test.cliConnected, test.cliConnecting, test.stateKnown)
+			if got.CloudflareWARPDetected != test.wantDetected {
+				t.Fatalf("detected = %t, want %t", got.CloudflareWARPDetected, test.wantDetected)
+			}
+			if got.CloudflareWARPConnected != test.wantConnected {
+				t.Fatalf("connected = %t, want %t", got.CloudflareWARPConnected, test.wantConnected)
+			}
+			if got.CloudflareWARPConnecting != test.wantConnecting {
+				t.Fatalf("connecting = %t, want %t", got.CloudflareWARPConnecting, test.wantConnecting)
+			}
+			if gotRouterConflict := warpRouterConflictActive(got); gotRouterConflict != test.wantRouterConflict {
+				t.Fatalf("router conflict = %t, want %t", gotRouterConflict, test.wantRouterConflict)
+			}
+			if got.CheckError != "" {
+				t.Fatalf("status should not carry a downloader warning: %q", got.CheckError)
+			}
+		})
+	}
+}
+
+func TestWARPConnectingRouterMessageNamesUnderlay(t *testing.T) {
+	got := warpRouterConnectingMessage("Wi-Fi")
+	want := "Multi-WAN Router can't run while Cloudflare WARP is connecting. Your connection keeps working normally on Wi-Fi. Turn WARP off to use the router."
+	if got != want {
+		t.Fatalf("warpRouterConnectingMessage() = %q, want %q", got, want)
 	}
 }
 

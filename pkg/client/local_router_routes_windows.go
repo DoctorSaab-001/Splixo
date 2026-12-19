@@ -65,14 +65,14 @@ func cleanupStaleLocalRouterIPv4Routes() error {
 
 	for _, route := range table.Rows() {
 		prefix, ok := localRouterRoutePrefix(route)
-		if !ok || !isLocalRouterSplitDefaultRoute(prefix) || route.Immortal != 0 {
+		if !ok || !isLocalRouterOwnedRouteSignature(route, windows.AF_INET) || route.Immortal != 0 {
 			continue
 		}
 		alias, err := windowsInterfaceAlias(route.InterfaceIndex)
 		if err != nil {
 			return fmt.Errorf("identify interface %d for route %s: %w", route.InterfaceIndex, prefix, err)
 		}
-		if !shouldDeleteLocalRouterRoute(prefix, alias) {
+		if !isLocalRouterOwnedRoute(route, prefix, alias) {
 			continue
 		}
 		if err := deleteIPv4Route(route); err != nil && !errors.Is(err, windows.ERROR_NOT_FOUND) {
@@ -94,14 +94,14 @@ func cleanupStaleLocalRouterIPv6Routes() error {
 
 	for _, route := range table.Rows() {
 		prefix, ok := localRouterIPv6RoutePrefix(route)
-		if !ok || !isLocalRouterIPv6SplitDefaultRoute(prefix) || route.Immortal != 0 {
+		if !ok || !isLocalRouterOwnedRouteSignature(route, windows.AF_INET6) || route.Immortal != 0 {
 			continue
 		}
 		alias, err := windowsInterfaceAlias(route.InterfaceIndex)
 		if err != nil {
 			return fmt.Errorf("identify interface %d for IPv6 route %s: %w", route.InterfaceIndex, prefix, err)
 		}
-		if !shouldDeleteLocalRouterIPv6Route(prefix, alias) {
+		if !isLocalRouterOwnedIPv6Route(route, prefix, alias) {
 			continue
 		}
 		if err := deleteIPv6Route(route); err != nil && !errors.Is(err, windows.ERROR_NOT_FOUND) {
@@ -127,6 +127,99 @@ func localRouterIPv6RoutePrefix(route windows.MibIpForwardRow2) (string, bool) {
 	address := (*windows.RawSockaddrInet6)(unsafe.Pointer(&route.DestinationPrefix.Prefix))
 	prefix := netip.PrefixFrom(netip.AddrFrom16(address.Addr), int(route.DestinationPrefix.PrefixLength)).Masked()
 	return prefix.String(), true
+}
+
+func isLocalRouterOwnedRoute(route windows.MibIpForwardRow2, prefix, alias string) bool {
+	return shouldDeleteLocalRouterRoute(prefix, alias) &&
+		isLocalRouterOwnedRouteSignature(route, windows.AF_INET)
+}
+
+func isLocalRouterOwnedIPv6Route(route windows.MibIpForwardRow2, prefix, alias string) bool {
+	return shouldDeleteLocalRouterIPv6Route(prefix, alias) &&
+		isLocalRouterOwnedRouteSignature(route, windows.AF_INET6)
+}
+
+func isLocalRouterOwnedRouteSignature(route windows.MibIpForwardRow2, family uint16) bool {
+	return route.InterfaceIndex != 0 &&
+		route.Protocol == windows.MIB_IPPROTO_NETMGMT &&
+		route.Origin == windows.NlroManual &&
+		route.Metric == 5 &&
+		routeNextHopIsUnspecified(route.NextHop, family)
+}
+
+func routeNextHopIsUnspecified(nextHop windows.RawSockaddrInet, family uint16) bool {
+	if nextHop.Family != family {
+		return false
+	}
+	switch family {
+	case windows.AF_INET:
+		address := (*windows.RawSockaddrInet4)(unsafe.Pointer(&nextHop))
+		return address.Addr == [4]byte{}
+	case windows.AF_INET6:
+		address := (*windows.RawSockaddrInet6)(unsafe.Pointer(&nextHop))
+		return address.Addr == [16]byte{}
+	default:
+		return false
+	}
+}
+
+func installLocalIPv4DefaultRoutes(
+	ifIndex uint32,
+	add func(windows.MibIpForwardRow2) error,
+	remove func(windows.MibIpForwardRow2) error,
+) ([]windows.MibIpForwardRow2, error) {
+	if ifIndex == 0 {
+		return nil, errors.New("local router interface index is unavailable")
+	}
+
+	var installed []windows.MibIpForwardRow2
+	for _, prefix := range fullTunnelPrefixes {
+		route, err := newLocalRouterIPv4Route(ifIndex, prefix)
+		if err != nil {
+			remaining, rollbackErr := rollbackLocalIPv4Routes(installed, remove)
+			return remaining, errors.Join(fmt.Errorf("prepare local IPv4 route %s: %w", prefix, err), rollbackErr)
+		}
+		if err := add(route); err != nil {
+			remaining, rollbackErr := rollbackLocalIPv4Routes(installed, remove)
+			return remaining, errors.Join(fmt.Errorf("add local IPv4 route %s: %w", prefix, err), rollbackErr)
+		}
+		installed = append(installed, route)
+	}
+	return installed, nil
+}
+
+func newLocalRouterIPv4Route(ifIndex uint32, prefix string) (windows.MibIpForwardRow2, error) {
+	parsed, err := netip.ParsePrefix(prefix)
+	if err != nil || !parsed.Addr().Is4() {
+		return windows.MibIpForwardRow2{}, fmt.Errorf("invalid IPv4 prefix %q", prefix)
+	}
+	if err := initializeIPForwardEntry.Find(); err != nil {
+		return windows.MibIpForwardRow2{}, fmt.Errorf("load InitializeIpForwardEntry: %w", err)
+	}
+
+	var route windows.MibIpForwardRow2
+	_, _, _ = initializeIPForwardEntry.Call(uintptr(unsafe.Pointer(&route)))
+	route.InterfaceIndex = ifIndex
+	route.DestinationPrefix = windows.IpAddressPrefix{
+		Prefix:       rawSockaddrInet4(parsed.Masked().Addr()),
+		PrefixLength: uint8(parsed.Bits()),
+	}
+	route.NextHop = rawSockaddrInet4(netip.IPv4Unspecified())
+	route.Metric = 5
+	route.Protocol = windows.MIB_IPPROTO_NETMGMT
+	route.Origin = windows.NlroManual
+	route.Immortal = 0
+	return route, nil
+}
+
+func rawSockaddrInet4(address netip.Addr) windows.RawSockaddrInet {
+	var raw windows.RawSockaddrInet
+	sockaddr := (*windows.RawSockaddrInet4)(unsafe.Pointer(&raw))
+	sockaddr.Family = windows.AF_INET
+	if address.Is4() {
+		sockaddr.Addr = address.As4()
+	}
+	return raw
 }
 
 func installLocalIPv6DefaultRoutes(
@@ -164,7 +257,6 @@ func newLocalRouterIPv6Route(ifIndex uint32, prefix string) (windows.MibIpForwar
 	}
 
 	var route windows.MibIpForwardRow2
-	// InitializeIpForwardEntry initializes the row in place and has no status return.
 	_, _, _ = initializeIPForwardEntry.Call(uintptr(unsafe.Pointer(&route)))
 	route.InterfaceIndex = ifIndex
 	route.DestinationPrefix = windows.IpAddressPrefix{
@@ -213,8 +305,25 @@ func rollbackLocalIPv6Routes(routes []windows.MibIpForwardRow2, remove func(wind
 	return remaining, errors.Join(errs...)
 }
 
+func rollbackLocalIPv4Routes(routes []windows.MibIpForwardRow2, remove func(windows.MibIpForwardRow2) error) ([]windows.MibIpForwardRow2, error) {
+	var remaining []windows.MibIpForwardRow2
+	var errs []error
+	for i := len(routes) - 1; i >= 0; i-- {
+		if err := remove(routes[i]); err != nil && !errors.Is(err, windows.ERROR_NOT_FOUND) {
+			remaining = append(remaining, routes[i])
+			prefix, _ := localRouterRoutePrefix(routes[i])
+			errs = append(errs, fmt.Errorf("remove local IPv4 route %s: %w", prefix, err))
+		}
+	}
+	return remaining, errors.Join(errs...)
+}
+
 func removeLocalIPv6Routes(routes []windows.MibIpForwardRow2, remove func(windows.MibIpForwardRow2) error) ([]windows.MibIpForwardRow2, error) {
 	return rollbackLocalIPv6Routes(routes, remove)
+}
+
+func removeLocalIPv4Routes(routes []windows.MibIpForwardRow2, remove func(windows.MibIpForwardRow2) error) ([]windows.MibIpForwardRow2, error) {
+	return rollbackLocalIPv4Routes(routes, remove)
 }
 
 func deleteIPv6Route(route windows.MibIpForwardRow2) error {

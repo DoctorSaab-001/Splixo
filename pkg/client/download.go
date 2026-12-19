@@ -30,6 +30,7 @@ const (
 	downloadWorkersPerNetwork = 4
 	downloadRangeRetries      = 2
 	maxDownloadChunkSize      = 8 << 20
+	downloadAdapterCooldown   = 2 * time.Minute
 )
 
 var errDownloadRangeUnsupported = errors.New("server stopped honoring byte-range requests")
@@ -120,12 +121,59 @@ type downloadProbe struct {
 	etag          string
 	lastModified  string
 	supportsRange bool
+	singlePath    bool
 }
 
 type downloadNetworkProbe struct {
 	network DownloadNetwork
 	probe   downloadProbe
 	err     error
+}
+
+type adapterAccessDeniedError struct {
+	adapter string
+	err     error
+}
+
+func (err *adapterAccessDeniedError) Error() string {
+	return fmt.Sprintf("adapter %q: %v", err.adapter, err.err)
+}
+
+func (err *adapterAccessDeniedError) Unwrap() error {
+	return err.err
+}
+
+type allAdaptersAccessDeniedError struct {
+	err error
+}
+
+func (err *allAdaptersAccessDeniedError) Error() string {
+	return fmt.Sprintf("all selected adapters were blocked: %v", err.err)
+}
+
+func (err *allAdaptersAccessDeniedError) Unwrap() error {
+	return err.err
+}
+
+func isAllAdaptersAccessDenied(err error) bool {
+	var denied *allAdaptersAccessDeniedError
+	return errors.As(err, &denied)
+}
+
+type downloadAdapterKey struct {
+	destination    string
+	interfaceIndex int
+}
+
+type downloadAdapterFailure struct {
+	until         time.Time
+	err           error
+	warpConnected bool
+}
+
+type downloadRouteHealth struct {
+	mu       sync.Mutex
+	failures map[downloadAdapterKey]downloadAdapterFailure
 }
 
 type DownloadSnapshot struct {
@@ -141,6 +189,7 @@ type DownloadSnapshot struct {
 	SpeedBps               int64                     `json:"speedBps"`
 	Progress               float64                   `json:"progress"`
 	Error                  string                    `json:"error,omitempty"`
+	SinglePath             bool                      `json:"singlePath,omitempty"`
 	CanResume              bool                      `json:"canResume"`
 	AutoRetry              bool                      `json:"autoRetry"`
 	AddressRefreshRequired bool                      `json:"addressRefreshRequired,omitempty"`
@@ -191,14 +240,17 @@ type downloadTask struct {
 	cancel     context.CancelFunc
 	rangeCtx   context.Context
 
-	checkpointMu  sync.Mutex
-	progressMu    sync.Mutex
-	rangeProgress map[int64]int64
-	completed     []bool
-	nextChunk     atomic.Int64
-	downloaded    atomic.Int64
-	chunkSize     int64
-	networks      []*downloadNetworkMeter
+	checkpointMu     sync.Mutex
+	progressMu       sync.Mutex
+	rangeProgress    map[int64]int64
+	completed        []bool
+	nextChunk        atomic.Int64
+	downloaded       atomic.Int64
+	chunkSize        int64
+	networks         []*downloadNetworkMeter
+	fallbackNetworks []DownloadNetwork
+	routeHealth      *downloadRouteHealth
+	singlePath       atomic.Bool
 
 	lastSample             time.Time
 	lastBytes              int64
@@ -224,6 +276,8 @@ type DownloadManager struct {
 	crossTorrentDuplicates func(string, string, string) []TorrentSnapshot
 	outputDir              string
 	resumeDir              string
+	routeHealthMu          sync.Mutex
+	routeHealth            *downloadRouteHealth
 	wg                     sync.WaitGroup
 	closed                 bool
 	retryStarted           bool
@@ -239,13 +293,14 @@ func NewDownloadManager(outputDir string) *DownloadManager {
 	resumeDir := filepath.Join(resumeStateDirectory(outputDir), "downloads")
 	guardFilesystemPath(resumeDir)
 	manager := &DownloadManager{
-		tasks:     make(map[string]*downloadTask),
-		reserved:  make(map[string]struct{}),
-		outputDir: outputDir,
-		resumeDir: resumeDir,
+		tasks:       make(map[string]*downloadTask),
+		reserved:    make(map[string]struct{}),
+		outputDir:   outputDir,
+		resumeDir:   resumeDir,
+		routeHealth: &downloadRouteHealth{failures: make(map[downloadAdapterKey]downloadAdapterFailure)},
 	}
 	if err := manager.restore(); err != nil {
-		log.Printf("[Downloads] Resume recovery encountered errors: %v", err)
+		log.Printf("[Downloads] Resume recovery encountered errors: %s", redactDiagnosticText(err.Error()))
 	}
 	for _, task := range manager.tasks {
 		task.mu.Lock()
@@ -257,6 +312,111 @@ func NewDownloadManager(outputDir string) *DownloadManager {
 		}
 	}
 	return manager
+}
+
+func (m *DownloadManager) routeHealthStore() *downloadRouteHealth {
+	m.routeHealthMu.Lock()
+	defer m.routeHealthMu.Unlock()
+	if m.routeHealth == nil {
+		m.routeHealth = &downloadRouteHealth{failures: make(map[downloadAdapterKey]downloadAdapterFailure)}
+	}
+	return m.routeHealth
+}
+
+func (health *downloadRouteHealth) failure(target *url.URL, network DownloadNetwork, now time.Time) (error, bool) {
+	if health == nil || target == nil {
+		return nil, false
+	}
+	status, statusErr := cloudflareWARPStatus()
+	if statusErr == nil && status.CloudflareWARPStateKnown && !status.CloudflareWARPConnected {
+		health.clearWARPFailures()
+	}
+	key := downloadAdapterKey{
+		destination:    strings.ToLower(target.Scheme + "://" + target.Host),
+		interfaceIndex: network.InterfaceIndex,
+	}
+	health.mu.Lock()
+	defer health.mu.Unlock()
+	failure, ok := health.failures[key]
+	if !ok {
+		return nil, false
+	}
+	if !now.Before(failure.until) {
+		delete(health.failures, key)
+		return nil, false
+	}
+	return failure.err, true
+}
+
+func (health *downloadRouteHealth) markUnhealthy(target *url.URL, network DownloadNetwork, err error, now time.Time) {
+	if health == nil || target == nil || !isSocketAccessDenied(err) {
+		return
+	}
+	key := downloadAdapterKey{
+		destination:    strings.ToLower(target.Scheme + "://" + target.Host),
+		interfaceIndex: network.InterfaceIndex,
+	}
+	var adapterErr *adapterAccessDeniedError
+	if !errors.As(err, &adapterErr) {
+		err = &adapterAccessDeniedError{adapter: network.Name, err: err}
+	}
+	status, statusErr := cloudflareWARPStatus()
+	warpConnected := statusErr == nil && status.CloudflareWARPStateKnown && status.CloudflareWARPConnected
+	health.mu.Lock()
+	if health.failures == nil {
+		health.failures = make(map[downloadAdapterKey]downloadAdapterFailure)
+	}
+	for key, failure := range health.failures {
+		if !now.Before(failure.until) {
+			delete(health.failures, key)
+		}
+	}
+	health.failures[key] = downloadAdapterFailure{
+		until:         now.Add(downloadAdapterCooldown),
+		err:           err,
+		warpConnected: warpConnected,
+	}
+	health.mu.Unlock()
+}
+
+func (health *downloadRouteHealth) clearWARPFailures() {
+	if health == nil {
+		return
+	}
+	health.mu.Lock()
+	for key, failure := range health.failures {
+		if failure.warpConnected {
+			delete(health.failures, key)
+		}
+	}
+	health.mu.Unlock()
+}
+
+func (health *downloadRouteHealth) markHealthy(target *url.URL, network DownloadNetwork) {
+	if health == nil || target == nil {
+		return
+	}
+	key := downloadAdapterKey{
+		destination:    strings.ToLower(target.Scheme + "://" + target.Host),
+		interfaceIndex: network.InterfaceIndex,
+	}
+	health.mu.Lock()
+	delete(health.failures, key)
+	health.mu.Unlock()
+}
+func (m *DownloadManager) healthyNetworks(target *url.URL, networks []DownloadNetwork) ([]DownloadNetwork, []error) {
+	health := m.routeHealthStore()
+	now := time.Now()
+	available := make([]DownloadNetwork, 0, len(networks))
+	var skipped []error
+	for _, network := range networks {
+		if err, unhealthy := health.failure(target, network, now); unhealthy {
+			skipped = append(skipped, fmt.Errorf("temporarily skipping adapter %q for %s: %w", network.Name, target.Host, err))
+			continue
+		}
+		available = append(available, network)
+	}
+	return available, skipped
 }
 
 func (m *DownloadManager) startRetryLoop() {
@@ -307,7 +467,7 @@ func (m *DownloadManager) retryFailedDownloads(ctx context.Context, networks []D
 			continue
 		}
 		if _, err := m.resumeWithNetworksMode(ctx, id, networks, true); err != nil {
-			log.Printf("[Downloads] Automatic retry for %s failed: %v", id, err)
+			log.Printf("[Downloads] Automatic retry for %s failed: %s", id, redactDiagnosticText(err.Error()))
 		}
 	}
 }
@@ -334,7 +494,7 @@ func (m *DownloadManager) autoResumePaused(ctx context.Context) {
 	}
 	for _, id := range ids {
 		if _, err := m.resumeWithNetworksMode(ctx, id, networks, true); err != nil {
-			log.Printf("[Downloads] Could not auto-resume %s: %v", id, err)
+			log.Printf("[Downloads] Could not auto-resume %s: %s", id, redactDiagnosticText(err.Error()))
 		}
 	}
 }
@@ -423,8 +583,30 @@ func (m *DownloadManager) Probe(ctx context.Context, rawURL string, interfaceInd
 	if err != nil {
 		return downloadProbe{}, err
 	}
+	networks, skipped := m.healthyNetworks(parsed, networks)
+	if len(networks) == 0 {
+		if allErrorsAreAccessDenied(skipped) {
+			probe, warpErr := probeWARPSystemRoute(ctx, parsed, nil)
+			if warpErr == nil || errors.Is(warpErr, errDownloadRangeUnsupported) {
+				return probe, nil
+			}
+			return downloadProbe{}, fmt.Errorf("selected adapters are blocked and a safe system route is unavailable: %w", warpErr)
+		}
+		return downloadProbe{}, fmt.Errorf("all selected adapters are temporarily unavailable for %s: %w", parsed.Host, errors.Join(skipped...))
+	}
 	results := probeDownloadNetworks(ctx, parsed, networks, nil)
-	return selectDownloadProbe(results)
+	for _, result := range results {
+		m.routeHealthStore().markUnhealthy(parsed, result.network, result.err, time.Now())
+	}
+	probe, err := selectDownloadProbe(results)
+	if err == nil || !allProbeErrorsAreAccessDenied(results) {
+		return probe, err
+	}
+	probe, warpErr := probeWARPSystemRoute(ctx, parsed, nil)
+	if warpErr == nil || errors.Is(warpErr, errDownloadRangeUnsupported) {
+		return probe, nil
+	}
+	return downloadProbe{}, fmt.Errorf("selected adapters are blocked and a safe system route is unavailable: %w", warpErr)
 }
 
 func selectDownloadProbe(results []downloadNetworkProbe) (downloadProbe, error) {
@@ -557,23 +739,53 @@ func (m *DownloadManager) startWithNetworksAndHeadersAndOptionsMode(ctx context.
 	if len(networks) < 1 {
 		return DownloadSnapshot{}, errors.New("at least one active network is required")
 	}
-	seenAddresses := make(map[string]struct{}, len(networks))
-	for _, network := range networks {
-		address, err := netip.ParseAddr(network.Address)
-		if err != nil || !address.Is4() || address.IsUnspecified() {
-			return DownloadSnapshot{}, fmt.Errorf("network %q has no usable IPv4 address", network.Name)
+	originalNetworks := append([]DownloadNetwork(nil), networks...)
+	var skippedNetworks []error
+	networks, skippedNetworks = m.healthyNetworks(target, networks)
+	var probeResults []downloadNetworkProbe
+	singlePath := false
+	if len(networks) == 0 {
+		if !allErrorsAreAccessDenied(skippedNetworks) {
+			return DownloadSnapshot{}, fmt.Errorf("all selected adapters are temporarily unavailable for %s: %w", target.Host, errors.Join(skippedNetworks...))
 		}
-		if _, duplicate := seenAddresses[address.String()]; duplicate {
-			return DownloadSnapshot{}, errors.New("selected adapters have the same IPv4 address")
+		probe, warpErr := probeWARPSystemRoute(ctx, target, headers)
+		if warpErr != nil && !errors.Is(warpErr, errDownloadRangeUnsupported) {
+			return DownloadSnapshot{}, fmt.Errorf("selected adapters are blocked and a safe system route is unavailable: %w", warpErr)
 		}
-		seenAddresses[address.String()] = struct{}{}
+		networks = []DownloadNetwork{singlePathDownloadNetwork()}
+		probeResults = []downloadNetworkProbe{{network: networks[0], probe: probe, err: warpErr}}
+		singlePath = true
+	} else {
+		seenAddresses := make(map[string]struct{}, len(networks))
+		for _, network := range networks {
+			address, err := netip.ParseAddr(network.Address)
+			if err != nil || !address.Is4() || address.IsUnspecified() {
+				return DownloadSnapshot{}, fmt.Errorf("network %q has no usable IPv4 address", network.Name)
+			}
+			if _, duplicate := seenAddresses[address.String()]; duplicate {
+				return DownloadSnapshot{}, errors.New("selected adapters have the same IPv4 address")
+			}
+			seenAddresses[address.String()] = struct{}{}
+		}
+		probeResults = probeDownloadNetworks(ctx, target, networks, headers)
+		if allProbeErrorsAreAccessDenied(probeResults) {
+			probe, warpErr := probeWARPSystemRoute(ctx, target, headers)
+			if warpErr == nil || errors.Is(warpErr, errDownloadRangeUnsupported) {
+				networks = []DownloadNetwork{singlePathDownloadNetwork()}
+				probeResults = []downloadNetworkProbe{{network: networks[0], probe: probe, err: warpErr}}
+				singlePath = true
+			}
+		}
 	}
 
 	rangedNetworks := make([]DownloadNetwork, 0, len(networks))
 	rangedResults := make([]downloadNetworkProbe, 0, len(networks))
 	streamNetworks := make([]downloadNetworkProbe, 0, len(networks))
 	var probeErrors []error
-	for _, result := range probeDownloadNetworks(ctx, target, networks, headers) {
+	for _, result := range probeResults {
+		if result.network.InterfaceIndex > 0 {
+			m.routeHealthStore().markUnhealthy(target, result.network, result.err, time.Now())
+		}
 		if errors.Is(result.err, errDownloadRangeUnsupported) {
 			streamNetworks = append(streamNetworks, result)
 			continue
@@ -587,7 +799,19 @@ func (m *DownloadManager) startWithNetworksAndHeadersAndOptionsMode(ctx context.
 	}
 	if len(rangedNetworks) == 0 {
 		if len(streamNetworks) > 0 {
-			return m.startSingleAdapterFallback(target, streamNetworks[0].network, headers, streamNetworks[0].probe, options, startPaused)
+			streamCandidates := []DownloadNetwork{streamNetworks[0].network}
+			for _, candidate := range streamNetworks[1:] {
+				if candidate.probe.size == streamNetworks[0].probe.size &&
+					sameDownloadRepresentation(
+						streamNetworks[0].probe.etag,
+						streamNetworks[0].probe.lastModified,
+						candidate.probe.etag,
+						candidate.probe.lastModified,
+					) {
+					streamCandidates = append(streamCandidates, candidate.network)
+				}
+			}
+			return m.startSingleAdapterFallback(target, streamCandidates, headers, streamNetworks[0].probe, options, startPaused, originalNetworks, singlePath)
 		}
 		if len(probeErrors) == 0 {
 			return DownloadSnapshot{}, errors.New("no selected adapter supports a usable HTTP download response")
@@ -654,28 +878,32 @@ func (m *DownloadManager) startWithNetworksAndHeadersAndOptionsMode(ctx context.
 		state = "paused"
 	}
 	task := &downloadTask{
-		id:         id,
-		name:       filename,
-		addedAt:    time.Now(),
-		state:      state,
-		size:       size,
-		file:       file,
-		partPath:   partPath,
-		final:      finalPath,
-		target:     target.String(),
-		etag:       etag,
-		modified:   lastModified,
-		replaceID:  options.ReplaceID,
-		replaceTo:  replaceTo,
-		headers:    headers.Clone(),
-		resumePath: filepath.Join(m.resumeDir, id+".json"),
-		ctx:        taskCtx,
-		cancel:     cancel,
-		chunkSize:  chunkSize,
-		completed:  make([]bool, (size+chunkSize-1)/chunkSize),
-		lastSample: time.Now(),
-		networks:   make([]*downloadNetworkMeter, len(networks)),
+		id:               id,
+		name:             filename,
+		addedAt:          time.Now(),
+		state:            state,
+		size:             size,
+		file:             file,
+		partPath:         partPath,
+		final:            finalPath,
+		target:           target.String(),
+		etag:             etag,
+		modified:         lastModified,
+		replaceID:        options.ReplaceID,
+		replaceTo:        replaceTo,
+		headers:          headers.Clone(),
+		resumePath:       filepath.Join(m.resumeDir, id+".json"),
+		ctx:              taskCtx,
+		cancel:           cancel,
+		chunkSize:        chunkSize,
+		completed:        make([]bool, (size+chunkSize-1)/chunkSize),
+		lastSample:       time.Now(),
+		networks:         make([]*downloadNetworkMeter, len(networks)),
+		fallbackNetworks: originalNetworks,
+		routeHealth:      m.routeHealthStore(),
+		singlePath:       atomic.Bool{},
 	}
+	task.singlePath.Store(singlePath)
 	for i, network := range networks {
 		task.networks[i] = &downloadNetworkMeter{network: network, lastSample: task.lastSample}
 	}
@@ -747,7 +975,10 @@ func probeRangedURL(ctx context.Context, target *url.URL, network DownloadNetwor
 		return downloadProbe{}, err
 	}
 	defer client.CloseIdleConnections()
+	return probeRangedURLWithClient(ctx, target, client, headers)
+}
 
+func probeRangedURLWithClient(ctx context.Context, target *url.URL, client *http.Client, headers http.Header) (downloadProbe, error) {
 	probeCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	request, err := http.NewRequestWithContext(probeCtx, http.MethodGet, target.String(), nil)
@@ -763,7 +994,7 @@ func probeRangedURL(ctx context.Context, target *url.URL, network DownloadNetwor
 	}
 	defer func() {
 		if err := response.Body.Close(); err != nil {
-			log.Printf("[Downloads] Close range probe response: %v", err)
+			log.Printf("[Downloads] Close range probe response: %s", redactDiagnosticText(err.Error()))
 		}
 	}()
 	if response.StatusCode != http.StatusPartialContent {
@@ -804,6 +1035,142 @@ func probeRangedURL(ctx context.Context, target *url.URL, network DownloadNetwor
 		lastModified:  response.Header.Get("Last-Modified"),
 		supportsRange: true,
 	}, nil
+}
+
+func singlePathDownloadNetwork() DownloadNetwork {
+	return DownloadNetwork{Name: "Single path"}
+}
+
+func probeWARPSystemRoute(ctx context.Context, target *url.URL, headers http.Header) (downloadProbe, error) {
+	client, err := newWARPSystemRouteHTTPClient()
+	if err != nil {
+		return downloadProbe{}, err
+	}
+	defer client.CloseIdleConnections()
+	probe, err := probeRangedURLWithClient(ctx, target, client, headers)
+	if err == nil || errors.Is(err, errDownloadRangeUnsupported) {
+		probe.singlePath = true
+	}
+	return probe, err
+}
+
+func allProbeErrorsAreAccessDenied(results []downloadNetworkProbe) bool {
+	if len(results) == 0 {
+		return false
+	}
+	for _, result := range results {
+		if !isSocketAccessDenied(result.err) {
+			return false
+		}
+	}
+	return true
+}
+
+func allErrorsAreAccessDenied(errs []error) bool {
+	if len(errs) == 0 {
+		return false
+	}
+	for _, err := range errs {
+		if !isSocketAccessDenied(err) {
+			return false
+		}
+	}
+	return true
+}
+
+func isWARPRouteUnavailable(err error) bool {
+	return errors.Is(err, errWARPNotConfirmed) ||
+		errors.Is(err, errDestinationNotViaWARP) ||
+		errors.Is(err, errWARPRouteLookupUnavailable)
+}
+
+func (m *DownloadManager) restoreBoundNetworksAfterPreflight(task *downloadTask, target *url.URL) bool {
+	status, statusErr := cloudflareWARPStatus()
+	if statusErr != nil || !status.CloudflareWARPStateKnown {
+		return false
+	}
+	task.mu.Lock()
+	networks := append([]DownloadNetwork(nil), task.fallbackNetworks...)
+	oldSize, oldETag, oldModified, wasStreaming := task.size, task.etag, task.modified, task.streaming
+	task.mu.Unlock()
+	if len(networks) == 0 {
+		return false
+	}
+
+	results := probeDownloadNetworks(task.ctx, target, networks, task.headers)
+	var candidates []downloadNetworkProbe
+	for _, result := range results {
+		if result.err != nil && !errors.Is(result.err, errDownloadRangeUnsupported) {
+			task.routeHealth.markUnhealthy(target, result.network, result.err, time.Now())
+			continue
+		}
+		if result.probe.size <= 0 {
+			continue
+		}
+		task.routeHealth.markHealthy(target, result.network)
+		candidates = append(candidates, result)
+	}
+	if len(candidates) == 0 {
+		return false
+	}
+
+	primary := candidates[0]
+	canReuse := !wasStreaming && primary.probe.supportsRange &&
+		resumeContinuityMatches(oldSize, oldETag, oldModified,
+			primary.probe.size, primary.probe.etag, primary.probe.lastModified)
+	selected := []DownloadNetwork{primary.network}
+	if canReuse {
+		selected = selected[:0]
+		for _, candidate := range candidates {
+			if candidate.probe.supportsRange &&
+				sameDownloadRepresentation(primary.probe.etag, primary.probe.lastModified,
+					candidate.probe.etag, candidate.probe.lastModified) {
+				selected = append(selected, candidate.network)
+			}
+		}
+	} else if err := resetDownloadProgress(task, primary.probe.size, primary.probe.etag, primary.probe.lastModified); err != nil {
+		return false
+	}
+
+	now := time.Now()
+	task.mu.Lock()
+	task.networks = make([]*downloadNetworkMeter, len(selected))
+	for index, network := range selected {
+		task.networks[index] = &downloadNetworkMeter{network: network, lastSample: now}
+	}
+	task.streaming = !primary.probe.supportsRange
+	task.rangeCtx = nil
+	task.singlePath.Store(false)
+	task.mu.Unlock()
+	resetDownloadRangeCursor(task)
+	return true
+}
+
+func probeBoundNetworksAvailable(task *downloadTask, target *url.URL) bool {
+	task.mu.Lock()
+	networks := append([]DownloadNetwork(nil), task.fallbackNetworks...)
+	task.mu.Unlock()
+	if len(networks) == 0 {
+		return false
+	}
+	available := false
+	for _, result := range probeDownloadNetworks(task.ctx, target, networks, task.headers) {
+		if result.err == nil || errors.Is(result.err, errDownloadRangeUnsupported) {
+			available = available || result.probe.size > 0
+			task.routeHealth.markHealthy(target, result.network)
+		} else {
+			task.routeHealth.markUnhealthy(target, result.network, result.err, time.Now())
+		}
+	}
+	return available
+}
+
+func resetDownloadRangeCursor(task *downloadTask) {
+	task.nextChunk.Store(0)
+	task.downloaded.Store(task.completedBytes())
+	task.progressMu.Lock()
+	task.rangeProgress = make(map[int64]int64)
+	task.progressMu.Unlock()
 }
 
 func probeDownloadNetworks(ctx context.Context, target *url.URL, networks []DownloadNetwork, headers http.Header) []downloadNetworkProbe {
@@ -883,22 +1250,6 @@ func setDownloadRequestHeaders(request *http.Request, headers http.Header) {
 	}
 }
 
-func dialBoundWithAccessFallback(
-	ctx context.Context,
-	network, address string,
-	boundDial func(context.Context, string, string) (net.Conn, error),
-	fallbackDial func(context.Context, string, string) (net.Conn, error),
-) (net.Conn, error) {
-	conn, err := boundDial(ctx, network, address)
-	if err == nil || !isSocketAccessDenied(err) {
-		return conn, err
-	}
-	_ = fallbackDial
-	// Access-denied socket binding must never fall back to an unbound dial:
-	// doing so can silently route the request over a different physical link.
-	return nil, err
-}
-
 func isSocketAccessDenied(err error) bool {
 	if err == nil {
 		return false
@@ -918,10 +1269,14 @@ func userFacingDownloadError(err error) string {
 	if err == nil {
 		return ""
 	}
-	if isSocketAccessDenied(err) {
-		return "Blocked by Windows Firewall or security software. Use Options > Network / Diagnostics > Allow in Windows Firewall."
+	if errors.Is(err, errWARPNotConfirmed) || errors.Is(err, errDestinationNotViaWARP) ||
+		errors.Is(err, errWARPRouteLookupUnavailable) {
+		return "Selected adapters could not reach the download, and a safe single-path route was unavailable."
 	}
-	return err.Error()
+	if isSocketAccessDenied(err) {
+		return formatAdapterAccessDenied(err)
+	}
+	return redactDiagnosticText(err.Error())
 }
 
 func newBoundHTTPClient(network DownloadNetwork) (*http.Client, error) {
@@ -937,12 +1292,22 @@ func newBoundHTTPClient(network DownloadNetwork) (*http.Client, error) {
 		KeepAlive: 30 * time.Second,
 		LocalAddr: &net.TCPAddr{IP: net.IP(address.AsSlice())},
 		Control: func(_, _ string, raw syscall.RawConn) error {
-			return bindTCPInterface(raw, network.InterfaceIndex)
+			if err := bindTCPInterface(raw, network.InterfaceIndex); err != nil {
+				return fmt.Errorf("bind selected adapter %q: %w", network.Name, err)
+			}
+			return nil
 		},
 	}
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, _, remoteAddress string) (net.Conn, error) {
-			return dialer.DialContext(ctx, "tcp4", remoteAddress)
+			conn, err := dialer.DialContext(ctx, "tcp4", remoteAddress)
+			if err != nil {
+				if isSocketAccessDenied(err) {
+					return nil, &adapterAccessDeniedError{adapter: network.Name, err: err}
+				}
+				return nil, fmt.Errorf("connect via adapter %q: %w", network.Name, err)
+			}
+			return conn, nil
 		},
 		MaxIdleConns:          16,
 		MaxIdleConnsPerHost:   downloadWorkersPerNetwork,
@@ -1000,6 +1365,7 @@ func (body *downloadIdleTimeoutBody) Close() error {
 
 func (m *DownloadManager) run(task *downloadTask, target *url.URL) {
 	defer m.releaseOutputPath(task.final)
+	task.routeHealth = m.routeHealthStore()
 	if task.streaming {
 		m.runSingleAdapterFallback(task, target)
 		return
@@ -1007,6 +1373,28 @@ func (m *DownloadManager) run(task *downloadTask, target *url.URL) {
 	rangeCtx, cancelRanges := context.WithCancel(task.ctx)
 	task.rangeCtx = rangeCtx
 	defer cancelRanges()
+	boundModeSwitch := make(chan struct{}, 1)
+	if task.singlePath.Load() {
+		go func() {
+			ticker := time.NewTicker(downloadAdapterCooldown)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-rangeCtx.Done():
+					return
+				case <-ticker.C:
+					if probeBoundNetworksAvailable(task, target) {
+						select {
+						case boundModeSwitch <- struct{}{}:
+						default:
+						}
+						cancelRanges()
+						return
+					}
+				}
+			}
+		}()
+	}
 
 	var workers sync.WaitGroup
 	var failureOnce sync.Once
@@ -1015,7 +1403,8 @@ func (m *DownloadManager) run(task *downloadTask, target *url.URL) {
 	fail := func(err error) {
 		failureOnce.Do(func() {
 			failure <- err
-			if errors.Is(err, errDownloadRangeUnsupported) {
+			if errors.Is(err, errDownloadRangeUnsupported) || isAllAdaptersAccessDenied(err) ||
+				(task.singlePath.Load() && isWARPRouteUnavailable(err)) {
 				cancelRanges()
 			} else {
 				task.cancel()
@@ -1025,7 +1414,13 @@ func (m *DownloadManager) run(task *downloadTask, target *url.URL) {
 
 	routes := make([]downloadRangeRoute, 0, len(task.networks))
 	for _, meter := range task.networks {
-		client, err := newBoundHTTPClient(meter.network)
+		var client *http.Client
+		var err error
+		if task.singlePath.Load() {
+			client, err = newWARPSystemRouteHTTPClient()
+		} else {
+			client, err = newBoundHTTPClient(meter.network)
+		}
 		if err != nil {
 			fail(err)
 			continue
@@ -1078,21 +1473,49 @@ func (m *DownloadManager) run(task *downloadTask, target *url.URL) {
 
 	workers.Wait()
 	task.downloaded.Store(task.completedBytes())
+	select {
+	case <-boundModeSwitch:
+		if !m.restoreBoundNetworksAfterPreflight(task, target) {
+			resetDownloadRangeCursor(task)
+		}
+		m.run(task, target)
+		return
+	default:
+	}
 	if len(failure) > 0 {
 		err := <-failure
-		if !errors.Is(err, errDownloadRangeUnsupported) {
+		if isAllAdaptersAccessDenied(err) {
+			err = m.recoverDownloadWithWARPSystemRoute(task, target)
+			if err != nil {
+				if isWARPRouteUnavailable(err) && m.restoreBoundNetworksAfterPreflight(task, target) {
+					m.run(task, target)
+					return
+				}
+				if task.ctx.Err() != nil {
+					m.finish(task, "paused", nil)
+				} else {
+					m.finish(task, "failed", err)
+				}
+				return
+			}
+		} else if task.singlePath.Load() && isWARPRouteUnavailable(err) &&
+			m.restoreBoundNetworksAfterPreflight(task, target) {
+			m.run(task, target)
+			return
+		} else if !errors.Is(err, errDownloadRangeUnsupported) {
 			m.finish(task, "failed", err)
 			return
-		}
-		task.downloaded.Store(task.completedBytes())
-		err = m.recoverDownloadWithStream(task, target, task.networks[0])
-		if err != nil {
-			if task.ctx.Err() != nil {
-				m.finish(task, "paused", nil)
-			} else {
-				m.finish(task, "failed", err)
+		} else {
+			task.downloaded.Store(task.completedBytes())
+			err = m.recoverDownloadWithStream(task, target)
+			if err != nil {
+				if task.ctx.Err() != nil {
+					m.finish(task, "paused", nil)
+				} else {
+					m.finish(task, "failed", err)
+				}
+				return
 			}
-			return
 		}
 	}
 	if task.ctx.Err() != nil {
@@ -1137,7 +1560,7 @@ func (m *DownloadManager) run(task *downloadTask, target *url.URL) {
 	m.finish(task, "completed", nil)
 }
 
-func (m *DownloadManager) startSingleAdapterFallback(target *url.URL, network DownloadNetwork, headers http.Header, probe downloadProbe, options DownloadStartOptions, startPaused bool) (DownloadSnapshot, error) {
+func (m *DownloadManager) startSingleAdapterFallback(target *url.URL, networks []DownloadNetwork, headers http.Header, probe downloadProbe, options DownloadStartOptions, startPaused bool, fallbackNetworks []DownloadNetwork, singlePath bool) (DownloadSnapshot, error) {
 	if startPaused && probe.size <= 0 {
 		return DownloadSnapshot{}, errors.New("this server does not report a file size, so the download cannot be queued for later")
 	}
@@ -1178,29 +1601,33 @@ func (m *DownloadManager) startSingleAdapterFallback(target *url.URL, network Do
 		resumePath = filepath.Join(m.resumeDir, id+".json")
 	}
 	task := &downloadTask{
-		id:         id,
-		name:       filename,
-		addedAt:    now,
-		state:      state,
-		size:       probe.size,
-		file:       file,
-		partPath:   partPath,
-		final:      finalPath,
-		target:     target.String(),
-		etag:       probe.etag,
-		modified:   probe.lastModified,
-		replaceID:  options.ReplaceID,
-		replaceTo:  replaceTo,
-		headers:    headers.Clone(),
-		resumePath: resumePath,
-		ctx:        taskCtx,
-		cancel:     cancel,
-		streaming:  true,
-		chunkSize:  maxDownloadChunkSize,
-		lastSample: now,
-		networks: []*downloadNetworkMeter{
-			{network: network, lastSample: now},
-		},
+		id:               id,
+		name:             filename,
+		addedAt:          now,
+		state:            state,
+		size:             probe.size,
+		file:             file,
+		partPath:         partPath,
+		final:            finalPath,
+		target:           target.String(),
+		etag:             probe.etag,
+		modified:         probe.lastModified,
+		replaceID:        options.ReplaceID,
+		replaceTo:        replaceTo,
+		headers:          headers.Clone(),
+		resumePath:       resumePath,
+		ctx:              taskCtx,
+		cancel:           cancel,
+		streaming:        true,
+		chunkSize:        maxDownloadChunkSize,
+		lastSample:       now,
+		routeHealth:      m.routeHealthStore(),
+		networks:         make([]*downloadNetworkMeter, len(networks)),
+		fallbackNetworks: append([]DownloadNetwork(nil), fallbackNetworks...),
+	}
+	task.singlePath.Store(singlePath)
+	for index, network := range networks {
+		task.networks[index] = &downloadNetworkMeter{network: network, lastSample: now}
 	}
 	if probe.size > 0 {
 		task.completed = make([]bool, (probe.size+task.chunkSize-1)/task.chunkSize)
@@ -1247,22 +1674,12 @@ func (m *DownloadManager) startSingleAdapterFallback(target *url.URL, network Do
 }
 
 func (m *DownloadManager) runSingleAdapterFallback(task *downloadTask, target *url.URL) {
-	client, err := newBoundHTTPClient(task.networks[0].network)
+	response, client, network, err := m.openBoundStreamResponse(task, target)
 	if err != nil {
-		m.finish(task, "failed", err)
-		return
-	}
-	defer client.CloseIdleConnections()
-
-	request, err := http.NewRequestWithContext(task.ctx, http.MethodGet, target.String(), nil)
-	if err != nil {
-		m.finish(task, "failed", err)
-		return
-	}
-	setDownloadRequestHeaders(request, task.headers)
-	request.Header.Set("Accept-Encoding", "identity")
-	response, err := doDownloadRequest(client, request)
-	if err != nil {
+		if task.singlePath.Load() && m.restoreBoundNetworksAfterPreflight(task, target) {
+			m.run(task, target)
+			return
+		}
 		if task.ctx.Err() != nil {
 			m.finish(task, "paused", nil)
 		} else {
@@ -1270,9 +1687,13 @@ func (m *DownloadManager) runSingleAdapterFallback(task *downloadTask, target *u
 		}
 		return
 	}
+	defer client.CloseIdleConnections()
+	task.mu.Lock()
+	task.networks = []*downloadNetworkMeter{network}
+	task.mu.Unlock()
 	defer func() {
 		if err := response.Body.Close(); err != nil {
-			log.Printf("[Downloads] Close single-adapter response: %v", err)
+			log.Printf("[Downloads] Close single-adapter response: %s", redactDiagnosticText(err.Error()))
 		}
 	}()
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
@@ -1294,6 +1715,8 @@ func (m *DownloadManager) runSingleAdapterFallback(task *downloadTask, target *u
 	} else {
 		task.size = expectedSize
 	}
+	task.etag = response.Header.Get("ETag")
+	task.modified = response.Header.Get("Last-Modified")
 	if task.size > 0 {
 		if err := task.file.Truncate(task.size); err != nil {
 			task.mu.Unlock()
@@ -1319,8 +1742,13 @@ func (m *DownloadManager) runSingleAdapterFallback(task *downloadTask, target *u
 		}
 	}
 
-	writer := &downloadStreamWriter{file: task.file, task: task, meter: task.networks[0]}
+	writer := &downloadStreamWriter{file: task.file, task: task, meter: network}
 	if _, err := io.Copy(writer, response.Body); err != nil {
+		if task.singlePath.Load() && task.ctx.Err() == nil &&
+			m.restoreBoundNetworksAfterPreflight(task, target) {
+			m.run(task, target)
+			return
+		}
 		if task.ctx.Err() != nil {
 			m.finish(task, "paused", nil)
 		} else {
@@ -1375,26 +1803,81 @@ func (m *DownloadManager) runSingleAdapterFallback(task *downloadTask, target *u
 	m.finish(task, "completed", nil)
 }
 
-func (m *DownloadManager) recoverDownloadWithStream(task *downloadTask, target *url.URL, network *downloadNetworkMeter) error {
-	client, err := newBoundHTTPClient(network.network)
-	if err != nil {
-		return err
+func (m *DownloadManager) openBoundStreamResponse(task *downloadTask, target *url.URL) (*http.Response, *http.Client, *downloadNetworkMeter, error) {
+	if task.singlePath.Load() {
+		client, err := newWARPSystemRouteHTTPClient()
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		request, err := http.NewRequestWithContext(task.ctx, http.MethodGet, target.String(), nil)
+		if err != nil {
+			client.CloseIdleConnections()
+			return nil, nil, nil, err
+		}
+		setDownloadRequestHeaders(request, task.headers)
+		request.Header.Set("Accept-Encoding", "identity")
+		response, err := doDownloadRequest(client, request)
+		if err != nil {
+			client.CloseIdleConnections()
+			return nil, nil, nil, err
+		}
+		meter := &downloadNetworkMeter{network: singlePathDownloadNetwork(), lastSample: time.Now()}
+		return response, client, meter, nil
 	}
-	defer client.CloseIdleConnections()
+	var adapterErrors []error
+	for _, network := range task.networks {
+		if err, unhealthy := task.routeHealth.failure(target, network.network, time.Now()); unhealthy {
+			adapterErrors = append(adapterErrors, err)
+			continue
+		}
+		client, err := newBoundHTTPClient(network.network)
+		if err != nil {
+			if isSocketAccessDenied(err) {
+				task.routeHealth.markUnhealthy(target, network.network, err, time.Now())
+				adapterErrors = append(adapterErrors, err)
+				continue
+			}
+			return nil, nil, nil, err
+		}
+		request, err := http.NewRequestWithContext(task.ctx, http.MethodGet, target.String(), nil)
+		if err != nil {
+			client.CloseIdleConnections()
+			return nil, nil, nil, err
+		}
+		setDownloadRequestHeaders(request, task.headers)
+		request.Header.Set("Accept-Encoding", "identity")
+		response, err := doDownloadRequest(client, request)
+		if err == nil {
+			return response, client, network, nil
+		}
+		client.CloseIdleConnections()
+		if task.ctx.Err() != nil {
+			return nil, nil, nil, task.ctx.Err()
+		}
+		if !isSocketAccessDenied(err) {
+			return nil, nil, nil, err
+		}
+		task.routeHealth.markUnhealthy(target, network.network, err, time.Now())
+		adapterErrors = append(adapterErrors, err)
+	}
+	if len(adapterErrors) == 0 {
+		return nil, nil, nil, errors.New("no healthy selected adapter is available for this download")
+	}
+	return nil, nil, nil, fmt.Errorf("all selected adapters were blocked: %w", errors.Join(adapterErrors...))
+}
 
-	request, err := http.NewRequestWithContext(task.ctx, http.MethodGet, target.String(), nil)
-	if err != nil {
-		return err
-	}
-	setDownloadRequestHeaders(request, task.headers)
-	request.Header.Set("Accept-Encoding", "identity")
-	response, err := doDownloadRequest(client, request)
+func (m *DownloadManager) recoverDownloadWithStream(task *downloadTask, target *url.URL) error {
+	response, client, network, err := m.openBoundStreamResponse(task, target)
 	if err != nil {
 		return fmt.Errorf("restart download as a single-adapter stream: %w", err)
 	}
+	defer client.CloseIdleConnections()
+	task.mu.Lock()
+	task.networks = []*downloadNetworkMeter{network}
+	task.mu.Unlock()
 	defer func() {
 		if err := response.Body.Close(); err != nil {
-			log.Printf("[Downloads] Close recovery response: %v", err)
+			log.Printf("[Downloads] Close recovery response: %s", redactDiagnosticText(err.Error()))
 		}
 	}()
 	if response.StatusCode != http.StatusOK {
@@ -1419,6 +1902,194 @@ func (m *DownloadManager) recoverDownloadWithStream(task *downloadTask, target *
 	}
 	if written != task.size {
 		return fmt.Errorf("recovery stream ended at %d of %d bytes", written, task.size)
+	}
+	return nil
+}
+
+func (m *DownloadManager) recoverDownloadWithWARPSystemRoute(task *downloadTask, target *url.URL) error {
+	client, err := newWARPSystemRouteHTTPClient()
+	if err != nil {
+		return err
+	}
+	defer client.CloseIdleConnections()
+	return m.recoverDownloadWithWARPSystemRouteUsing(task, target, client)
+}
+
+func (m *DownloadManager) recoverDownloadWithWARPSystemRouteUsing(task *downloadTask, target *url.URL, client *http.Client) error {
+	for restart := 0; restart < 2; restart++ {
+		probe, probeErr := probeRangedURLWithClient(task.ctx, target, client, task.headers)
+		if probeErr != nil && !errors.Is(probeErr, errDownloadRangeUnsupported) {
+			return fmt.Errorf("verify file continuity on the system route: %w", probeErr)
+		}
+		if !probe.supportsRange {
+			return m.recoverDownloadWithWARPSystemStream(task, target, client, probe)
+		}
+		if probe.size <= 0 {
+			return errors.New("server did not report a positive file size for safe single-path recovery")
+		}
+
+		task.mu.Lock()
+		oldSize, oldETag, oldModified := task.size, task.etag, task.modified
+		task.mu.Unlock()
+		if restart > 0 || !resumeContinuityMatches(oldSize, oldETag, oldModified, probe.size, probe.etag, probe.lastModified) {
+			if err := resetDownloadProgress(task, probe.size, probe.etag, probe.lastModified); err != nil {
+				return fmt.Errorf("restart safely on the single path: %w", err)
+			}
+		}
+
+		now := time.Now()
+		meter := &downloadNetworkMeter{network: singlePathDownloadNetwork(), lastSample: now}
+		task.mu.Lock()
+		task.singlePath.Store(true)
+		task.rangeCtx = nil
+		task.streaming = false
+		task.networks = []*downloadNetworkMeter{meter}
+		task.mu.Unlock()
+
+		chunkCount := int64(len(task.completed))
+		var changed error
+		for chunk := int64(0); chunk < chunkCount; chunk++ {
+			task.mu.Lock()
+			completed := task.completed[chunk]
+			task.mu.Unlock()
+			if completed {
+				continue
+			}
+			start := chunk * task.chunkSize
+			end := min(start+task.chunkSize-1, task.size-1)
+			if err := task.fetchRange(client, target, meter, start, end); err != nil {
+				if errors.Is(err, errDownloadRangeUnsupported) {
+					return m.recoverDownloadWithWARPSystemStream(task, target, client, downloadProbe{})
+				}
+				if errors.Is(err, errDownloadRepresentationChanged) && restart == 0 {
+					changed = err
+					break
+				}
+				return fmt.Errorf("resume range %d-%d on the single path: %w", start, end, err)
+			}
+			if err := task.completeChunk(chunk); err != nil {
+				return err
+			}
+			task.clearRangeProgress(chunk)
+		}
+		if changed != nil {
+			continue
+		}
+		task.downloaded.Store(task.completedBytes())
+		return nil
+	}
+	return changedDownloadRepresentationError("the server file changed repeatedly during single-path recovery")
+}
+
+func (m *DownloadManager) recoverDownloadWithWARPSystemStream(task *downloadTask, target *url.URL, client *http.Client, probe downloadProbe) error {
+	request, err := http.NewRequestWithContext(task.ctx, http.MethodGet, target.String(), nil)
+	if err != nil {
+		return err
+	}
+	setDownloadRequestHeaders(request, task.headers)
+	request.Header.Set("Accept-Encoding", "identity")
+	response, err := doDownloadRequest(client, request)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := response.Body.Close(); err != nil {
+			log.Printf("[Downloads] Close WARP system-route response: %s", redactDiagnosticText(err.Error()))
+		}
+	}()
+	if response.StatusCode != http.StatusOK {
+		return downloadHTTPError(
+			response.StatusCode,
+			fmt.Sprintf("server rejected the single-path recovery stream (HTTP %d)", response.StatusCode),
+		)
+	}
+
+	responseSize := response.ContentLength
+	if responseSize < 0 {
+		responseSize = probe.size
+	}
+	if responseSize <= 0 {
+		return errors.New("server did not report a positive file size for safe single-path recovery")
+	}
+	if err := resetDownloadProgress(task, responseSize, response.Header.Get("ETag"), response.Header.Get("Last-Modified")); err != nil {
+		return fmt.Errorf("restart safely on the single path: %w", err)
+	}
+	now := time.Now()
+	meter := &downloadNetworkMeter{network: singlePathDownloadNetwork(), lastSample: now}
+	task.mu.Lock()
+	task.singlePath.Store(true)
+	task.streaming = true
+	task.rangeCtx = nil
+	task.networks = []*downloadNetworkMeter{meter}
+	task.mu.Unlock()
+
+	writer := &downloadRecoveryWriter{file: task.file, task: task, meter: meter}
+	written, err := io.Copy(writer, response.Body)
+	if err != nil {
+		return fmt.Errorf("read single-path recovery stream: %w", err)
+	}
+	if written != responseSize {
+		return fmt.Errorf("single-path recovery ended at %d of %d bytes", written, responseSize)
+	}
+	return nil
+}
+
+func resumeContinuityMatches(oldSize int64, oldETag, oldModified string, newSize int64, newETag, newModified string) bool {
+	if oldSize <= 0 || oldSize != newSize {
+		return false
+	}
+	oldStrongETag := strings.TrimSpace(oldETag)
+	newStrongETag := strings.TrimSpace(newETag)
+	if strings.HasPrefix(strings.ToUpper(oldStrongETag), "W/") {
+		oldStrongETag = ""
+	}
+	if strings.HasPrefix(strings.ToUpper(newStrongETag), "W/") {
+		newStrongETag = ""
+	}
+	if oldStrongETag != "" || newStrongETag != "" {
+		return oldStrongETag != "" && oldStrongETag == newStrongETag
+	}
+	return oldModified != "" && newModified != "" && oldModified == newModified
+}
+
+func resetDownloadProgress(task *downloadTask, size int64, etag, modified string) error {
+	if size < 0 {
+		return errors.New("invalid restart size")
+	}
+	task.mu.Lock()
+	if task.file == nil {
+		task.mu.Unlock()
+		return errors.New("partial download file is unavailable")
+	}
+	if err := task.file.Truncate(size); err != nil {
+		task.mu.Unlock()
+		return err
+	}
+	if _, err := task.file.Seek(0, io.SeekStart); err != nil {
+		task.mu.Unlock()
+		return err
+	}
+	if task.chunkSize <= 0 {
+		task.chunkSize = maxDownloadChunkSize
+	}
+	chunkCount := int64(0)
+	if size > 0 {
+		chunkCount = (size + task.chunkSize - 1) / task.chunkSize
+	}
+	task.size = size
+	task.etag = etag
+	task.modified = modified
+	task.completed = make([]bool, chunkCount)
+	task.downloaded.Store(0)
+	task.nextChunk.Store(0)
+	task.restartedFromStart = true
+	task.mu.Unlock()
+
+	task.progressMu.Lock()
+	task.rangeProgress = make(map[int64]int64)
+	task.progressMu.Unlock()
+	if task.resumePath != "" {
+		return task.persistResumeState()
 	}
 	return nil
 }
@@ -1502,7 +2173,7 @@ func (task *downloadTask) fetchRange(client *http.Client, target *url.URL, meter
 	}
 	defer func() {
 		if err := response.Body.Close(); err != nil {
-			log.Printf("[Downloads] Close ranged response: %v", err)
+			log.Printf("[Downloads] Close ranged response: %s", redactDiagnosticText(err.Error()))
 		}
 	}()
 
@@ -1515,11 +2186,11 @@ func (task *downloadTask) fetchRange(client *http.Client, target *url.URL, meter
 			fmt.Sprintf("server stopped honoring byte ranges (HTTP %d)", response.StatusCode),
 		)
 	}
-	if task.etag != "" && response.Header.Get("ETag") != "" && task.etag != response.Header.Get("ETag") {
-		return changedDownloadRepresentationError("server changed the file ETag during the download")
+	if task.etag != "" && task.etag != response.Header.Get("ETag") {
+		return changedDownloadRepresentationError("server changed or omitted the file ETag during the download")
 	}
-	if task.modified != "" && response.Header.Get("Last-Modified") != "" && task.modified != response.Header.Get("Last-Modified") {
-		return changedDownloadRepresentationError("server changed the file timestamp during the download")
+	if task.etag == "" && task.modified != "" && task.modified != response.Header.Get("Last-Modified") {
+		return changedDownloadRepresentationError("server changed or omitted the file timestamp during the download")
 	}
 	total, err := parseContentRange(response.Header.Get("Content-Range"), start, end)
 	if err != nil {
@@ -1561,7 +2232,18 @@ type downloadRangeRoute struct {
 }
 
 func (task *downloadTask) fetchRangeWithFallback(routes []downloadRangeRoute, primaryIndex int, target *url.URL, start, end int64) error {
+	return task.fetchRangeWithFallbackUsing(routes, primaryIndex, target, start, end, task.fetchRange)
+}
+
+func (task *downloadTask) fetchRangeWithFallbackUsing(
+	routes []downloadRangeRoute,
+	primaryIndex int,
+	target *url.URL,
+	start, end int64,
+	fetch func(*http.Client, *url.URL, *downloadNetworkMeter, int64, int64) error,
+) error {
 	var errs []error
+	allAccessDenied := len(routes) > 0
 	ctx := task.rangeCtx
 	if ctx == nil {
 		ctx = task.ctx
@@ -1569,12 +2251,27 @@ func (task *downloadTask) fetchRangeWithFallback(routes []downloadRangeRoute, pr
 	for offset := 0; offset < len(routes); offset++ {
 		index := (primaryIndex + offset) % len(routes)
 		route := routes[index]
+		if err, unhealthy := task.routeHealth.failure(target, route.meter.network, time.Now()); unhealthy {
+			errs = append(errs, err)
+			if !isSocketAccessDenied(err) {
+				allAccessDenied = false
+			}
+			continue
+		}
+		accessDenied := false
 		for attempt := 0; attempt <= downloadRangeRetries; attempt++ {
-			err := task.fetchRange(route.client, target, route.meter, start, end)
+			err := fetch(route.client, target, route.meter, start, end)
 			if err == nil {
+				task.routeHealth.markHealthy(target, route.meter.network)
 				return nil
 			}
 			errs = append(errs, fmt.Errorf("%s (attempt %d): %w", route.meter.network.Name, attempt+1, err))
+			if isSocketAccessDenied(err) {
+				task.routeHealth.markUnhealthy(target, route.meter.network, err, time.Now())
+				accessDenied = true
+				break
+			}
+			allAccessDenied = false
 			if errors.Is(err, errDownloadRangeUnsupported) || !isRetryableDownloadRangeError(err) ||
 				attempt == downloadRangeRetries {
 				break
@@ -1590,7 +2287,7 @@ func (task *downloadTask) fetchRangeWithFallback(routes []downloadRangeRoute, pr
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if offset+1 < len(routes) {
+		if offset+1 < len(routes) && !accessDenied {
 			timer := time.NewTimer(100 * time.Millisecond)
 			select {
 			case <-timer.C:
@@ -1601,11 +2298,14 @@ func (task *downloadTask) fetchRangeWithFallback(routes []downloadRangeRoute, pr
 			timer.Stop()
 		}
 	}
+	if allAccessDenied && len(errs) > 0 {
+		return &allAdaptersAccessDeniedError{err: errors.Join(errs...)}
+	}
 	return fmt.Errorf("all selected adapters failed this range: %w", errors.Join(errs...))
 }
 
 func isRetryableDownloadRangeError(err error) bool {
-	if err == nil || errors.Is(err, errDownloadRangeUnsupported) {
+	if err == nil || errors.Is(err, errDownloadRangeUnsupported) || isSocketAccessDenied(err) {
 		return false
 	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
@@ -1619,7 +2319,7 @@ func isRetryableDownloadRangeError(err error) bool {
 }
 
 func isRetryableDownloadFailure(err error) bool {
-	if err == nil {
+	if err == nil || isSocketAccessDenied(err) {
 		return false
 	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, errDownloadReadIdle) {
@@ -1881,7 +2581,7 @@ func (m *DownloadManager) finish(task *downloadTask, state string, err error) {
 	}
 	if state == "completed" {
 		if removeErr := task.removeResumeState(); removeErr != nil {
-			log.Printf("[Downloads] Completed %q but could not remove its checkpoint: %v", task.name, removeErr)
+			log.Printf("[Downloads] Completed %q but could not remove its checkpoint: %s", redactDiagnosticText(task.name), redactDiagnosticText(removeErr.Error()))
 		}
 	} else if !task.streaming {
 		task.downloaded.Store(task.completedBytes())
@@ -1904,7 +2604,7 @@ func (m *DownloadManager) finish(task *downloadTask, state string, err error) {
 	task.mu.Unlock()
 	if state != "completed" && task.resumePath != "" {
 		if persistErr := task.persistResumeState(); persistErr != nil {
-			log.Printf("[Downloads] Could not save recovery state for %q: %v", task.name, persistErr)
+			log.Printf("[Downloads] Could not save recovery state for %q: %s", redactDiagnosticText(task.name), redactDiagnosticText(persistErr.Error()))
 		}
 	}
 	if autoRetry {
@@ -2102,7 +2802,7 @@ func (m *DownloadManager) resumeWithNetworksMode(ctx context.Context, id string,
 		task.mu.Unlock()
 		if task.resumePath != "" {
 			if persistErr := task.persistResumeState(); persistErr != nil {
-				log.Printf("[Downloads] Could not save retry state for %q: %v", task.name, persistErr)
+				log.Printf("[Downloads] Could not save retry state for %q: %s", redactDiagnosticText(task.name), redactDiagnosticText(persistErr.Error()))
 			}
 		}
 		return DownloadSnapshot{}, err
@@ -2114,32 +2814,83 @@ func (m *DownloadManager) resumeWithNetworksMode(ctx context.Context, id string,
 	if len(networks) < 1 {
 		return failResume(errors.New("select at least one active network to resume this download"))
 	}
+	task.mu.Lock()
+	task.fallbackNetworks = append([]DownloadNetwork(nil), networks...)
+	task.mu.Unlock()
+	var skippedNetworks []error
+	networks, skippedNetworks = m.healthyNetworks(target, networks)
 	var rangedNetworks []DownloadNetwork
 	var streamNetworks []DownloadNetwork
 	var probeErrors []error
+	var changedCandidates []downloadNetworkProbe
 	representationChanged := false
-	for _, result := range probeDownloadNetworks(ctx, target, networks, task.headers) {
-		if result.err != nil && !errors.Is(result.err, errDownloadRangeUnsupported) {
-			probeErrors = append(probeErrors, fmt.Errorf("%s cannot resume this download: %w", result.network.Name, result.err))
-			continue
+	singlePath := false
+	var warpResult *downloadNetworkProbe
+	if len(networks) == 0 {
+		if !allErrorsAreAccessDenied(skippedNetworks) {
+			return failResume(fmt.Errorf("all selected adapters are temporarily unavailable for %s: %w", target.Host, errors.Join(skippedNetworks...)))
 		}
-		if result.probe.size != task.size ||
-			!sameDownloadRepresentation(task.etag, task.modified, result.probe.etag, result.probe.lastModified) {
-			representationChanged = true
-			continue
+		probe, probeErr := probeWARPSystemRoute(ctx, target, task.headers)
+		if probeErr != nil && !errors.Is(probeErr, errDownloadRangeUnsupported) {
+			return failResume(fmt.Errorf("selected adapters are blocked and a safe system route is unavailable: %w", probeErr))
 		}
-		if result.err == nil {
-			rangedNetworks = append(rangedNetworks, result.network)
-		} else {
-			streamNetworks = append(streamNetworks, result.network)
+		warpResult = &downloadNetworkProbe{network: singlePathDownloadNetwork(), probe: probe, err: probeErr}
+		singlePath = true
+	} else {
+		probeResults := probeDownloadNetworks(ctx, target, networks, task.headers)
+		for _, result := range probeResults {
+			m.routeHealthStore().markUnhealthy(target, result.network, result.err, time.Now())
+		}
+		if allProbeErrorsAreAccessDenied(probeResults) {
+			probe, probeErr := probeWARPSystemRoute(ctx, target, task.headers)
+			if probeErr == nil || errors.Is(probeErr, errDownloadRangeUnsupported) {
+				warpResult = &downloadNetworkProbe{network: singlePathDownloadNetwork(), probe: probe, err: probeErr}
+				singlePath = true
+			} else {
+				probeErrors = append(probeErrors, fmt.Errorf("safe system route unavailable: %w", probeErr))
+			}
+		}
+		if !singlePath {
+			for _, result := range probeResults {
+				if result.err != nil && !errors.Is(result.err, errDownloadRangeUnsupported) {
+					probeErrors = append(probeErrors, fmt.Errorf("%s cannot resume this download: %w", result.network.Name, result.err))
+					continue
+				}
+				if !resumeContinuityMatches(task.size, task.etag, task.modified,
+					result.probe.size, result.probe.etag, result.probe.lastModified) {
+					representationChanged = true
+					changedCandidates = append(changedCandidates, result)
+					continue
+				}
+				if result.err == nil {
+					rangedNetworks = append(rangedNetworks, result.network)
+				} else {
+					streamNetworks = append(streamNetworks, result.network)
+				}
+			}
 		}
 	}
 	selectedNetworks := rangedNetworks
-	if task.streaming {
-		selectedNetworks = append(rangedNetworks, streamNetworks...)
-		if len(selectedNetworks) > 0 {
-			selectedNetworks = selectedNetworks[:1]
+	if singlePath {
+		if warpResult == nil {
+			return failResume(errors.New("safe system route was not available"))
 		}
+		task.mu.Lock()
+		oldSize, oldETag, oldModified, wasStreaming := task.size, task.etag, task.modified, task.streaming
+		task.mu.Unlock()
+		if wasStreaming || !warpResult.probe.supportsRange ||
+			!resumeContinuityMatches(oldSize, oldETag, oldModified,
+				warpResult.probe.size, warpResult.probe.etag, warpResult.probe.lastModified) {
+			if err := resetDownloadProgress(task, warpResult.probe.size, warpResult.probe.etag, warpResult.probe.lastModified); err != nil {
+				return failResume(fmt.Errorf("restart safely on the single path: %w", err))
+			}
+		}
+		task.mu.Lock()
+		task.streaming = !warpResult.probe.supportsRange
+		task.mu.Unlock()
+		selectedNetworks = []DownloadNetwork{warpResult.network}
+	} else if task.streaming {
+		selectedNetworks = append(rangedNetworks, streamNetworks...)
 	} else if len(selectedNetworks) == 0 && len(streamNetworks) > 0 {
 		selectedNetworks = streamNetworks[:1]
 	}
@@ -2148,9 +2899,21 @@ func (m *DownloadManager) resumeWithNetworksMode(ctx context.Context, id string,
 			return failResume(fmt.Errorf("no selected adapter can resume this download: %w", errors.Join(probeErrors...)))
 		}
 		if representationChanged {
-			return failResume(changedDownloadRepresentationError("the server file changed since this download was paused"))
+			candidate := changedCandidates[0]
+			if candidate.probe.size <= 0 {
+				return failResume(changedDownloadRepresentationError("the server file changed and its new size is unknown"))
+			}
+			if err := resetDownloadProgress(task, candidate.probe.size, candidate.probe.etag, candidate.probe.lastModified); err != nil {
+				return failResume(fmt.Errorf("restart safely from the beginning: %w", err))
+			}
+			selectedNetworks = []DownloadNetwork{candidate.network}
+			task.mu.Lock()
+			task.streaming = !candidate.probe.supportsRange
+			task.mu.Unlock()
 		}
-		return failResume(errors.New("no selected adapter can resume this download"))
+		if len(selectedNetworks) == 0 {
+			return failResume(errors.New("no selected adapter can resume this download"))
+		}
 	}
 
 	task.mu.Lock()
@@ -2169,6 +2932,7 @@ func (m *DownloadManager) resumeWithNetworksMode(ctx context.Context, id string,
 		}
 	}
 	task.networks = make([]*downloadNetworkMeter, len(selectedNetworks))
+	task.singlePath.Store(singlePath)
 	now := time.Now()
 	for index, network := range selectedNetworks {
 		task.networks[index] = &downloadNetworkMeter{network: network, lastSample: now}
@@ -2365,6 +3129,7 @@ func (task *downloadTask) snapshot() DownloadSnapshot {
 		Downloaded:             downloaded,
 		SpeedBps:               task.speedBps,
 		Error:                  task.err,
+		SinglePath:             task.singlePath.Load(),
 		CanResume:              (task.state == "paused" || task.state == "failed") && task.resumePath != "",
 		AutoRetry:              task.autoRetry,
 		AddressRefreshRequired: task.addressRefreshRequired,

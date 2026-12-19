@@ -1,14 +1,15 @@
 #!/bin/sh
 set -eu
 
-if [ "$#" -ne 3 ]; then
-    echo "Usage: $0 <client-binary> <version> <output-directory>" >&2
+if [ "$#" -ne 4 ]; then
+    echo "Usage: $0 <client-binary> <native-ui-binary> <version> <output-directory>" >&2
     exit 2
 fi
 
 CLIENT_BIN=$1
-VERSION=$2
-OUTPUT_DIR=$3
+NATIVE_UI_BIN=$2
+VERSION=$3
+OUTPUT_DIR=$4
 
 case "$VERSION" in
     *[!0-9A-Za-z.+~-]* | "")
@@ -18,6 +19,10 @@ case "$VERSION" in
 esac
 if [ ! -f "$CLIENT_BIN" ]; then
     echo "Client binary not found: $CLIENT_BIN" >&2
+    exit 1
+fi
+if [ ! -f "$NATIVE_UI_BIN" ]; then
+    echo "GTK native UI binary not found: $NATIVE_UI_BIN" >&2
     exit 1
 fi
 command -v dpkg-deb >/dev/null 2>&1 || {
@@ -37,6 +42,7 @@ install -d "$PACKAGE_DIR/DEBIAN" "$PACKAGE_DIR/usr/bin" \
     "$PACKAGE_DIR/usr/share/mime/packages" \
     "$PACKAGE_DIR/etc/chromium/native-messaging-hosts"
 install -m 0755 "$CLIENT_BIN" "$PACKAGE_DIR/usr/bin/ethify-client"
+install -m 0755 "$NATIVE_UI_BIN" "$PACKAGE_DIR/usr/bin/SplixoNative"
 install -m 0644 "$REPO_ROOT/scripts/ethify.desktop" \
     "$PACKAGE_DIR/usr/share/applications/ethify.desktop"
 install -m 0644 "$REPO_ROOT/browser-extension/native-host.json" \
@@ -72,7 +78,7 @@ Version: $VERSION
 Section: net
 Priority: optional
 Architecture: amd64
-Depends: xdg-utils
+Depends: libgtk-3-0, xdg-utils
 Maintainer: A2L <aa13244296-ux@users.noreply.github.com>
 Description: Multi-adapter download and network manager
  Splixo can bind separate download connections to selected physical network

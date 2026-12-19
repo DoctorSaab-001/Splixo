@@ -101,7 +101,7 @@ jobs:
       - name: Install Linux desktop build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev
+          sudo apt-get install -y pkg-config libgtk-3-dev
 
       - name: 🔨 Compile Release Binaries
         env:
@@ -109,14 +109,15 @@ jobs:
         run: |
           mkdir -p dist
 
-          # 1. Linux amd64 client
-          CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w -X main.version=${VERSION}" -o dist/ethify-client-linux-amd64 ./cmd/ethify-client
+          # 1. Linux amd64 client and native GTK interface
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o dist/ethify-client-linux-amd64 ./cmd/ethify-client
+          CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/SplixoNative ./native/linux
 
       - name: 📦 Build Debian installer
         env:
           VERSION: ${{ needs.detect.outputs.version }}
         run: |
-          sh scripts/package-linux-deb.sh dist/ethify-client-linux-amd64 "$VERSION" release-artifacts
+          sh scripts/package-linux-deb.sh dist/ethify-client-linux-amd64 dist/SplixoNative "$VERSION" release-artifacts
 
       - name: 📦 Package Archives
         env:
@@ -127,6 +128,7 @@ jobs:
           # 🐧 Linux Client TAR.GZ
           mkdir -p pack-linux
           cp dist/ethify-client-linux-amd64 pack-linux/ethify-client
+          cp dist/SplixoNative pack-linux/SplixoNative
           chmod +x pack-linux/ethify-client
           cp scripts/start-linux.sh pack-linux/start.sh
           chmod +x pack-linux/start.sh
@@ -140,6 +142,43 @@ jobs:
         with:
           name: release-assets-linux
           path: release-artifacts/*
+          if-no-files-found: error
+
+  build-macos:
+    name: 🍎 Build macOS Native App
+    needs: detect
+    if: needs.detect.outputs.should_release == 'true'
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    steps:
+      - name: 📥 Checkout release tag
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.detect.outputs.tag }}
+          persist-credentials: false
+
+      - name: 🐹 Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache: true
+
+      - name: Build native macOS app
+        env:
+          VERSION: ${{ needs.detect.outputs.version }}
+        run: |
+          mkdir -p dist
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o dist/ethify-client-darwin-arm64 ./cmd/ethify-client
+          swiftc -target arm64-apple-macos12.0 -framework AppKit -framework SwiftUI native/macos/SplixoNative.swift -o dist/SplixoNative
+          sh scripts/create-macos-app.sh dist/ethify-client-darwin-arm64 dist "$VERSION" dist/SplixoNative
+          ditto -c -k --sequesterRsrc --keepParent dist/Splixo.app "dist/splixo-${VERSION}-macos-arm64.zip"
+
+      - name: Upload macOS release asset
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-assets-macos
+          path: dist/splixo-*-macos-arm64.zip
           if-no-files-found: error
 
   build-windows-installer:
@@ -169,6 +208,11 @@ jobs:
           cache: npm
           cache-dependency-path: ui_source/package-lock.json
 
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
       - name: Build embedded frontend
         shell: pwsh
         working-directory: ui_source
@@ -191,6 +235,10 @@ jobs:
 
           $stage = "dist\win-stage"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          dotnet publish native\windows\Splixo.Windows.csproj --configuration Release --runtime win-x64 --self-contained true --output "$stage\native-ui"
+          if ($LASTEXITCODE -ne 0) { throw "Native Windows UI publish failed." }
+          Move-Item "$stage\native-ui\Splixo.Windows.exe" "$stage\Splixo.Windows.exe"
+          Remove-Item "$stage\native-ui" -Recurse -Force
           $env:GOOS = "windows"
           $env:GOARCH = "amd64"
           $env:CGO_ENABLED = "0"
@@ -227,7 +275,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [detect, build-and-release, build-windows-installer]
+    needs: [detect, build-and-release, build-macos, build-windows-installer]
     if: needs.detect.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     permissions:

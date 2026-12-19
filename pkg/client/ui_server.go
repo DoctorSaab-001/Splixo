@@ -31,7 +31,7 @@ type UIServer struct {
 	browserIntegrationMu         sync.Mutex
 	browserIntegrationLastSeen   time.Time
 	browserDuplicateMu           sync.Mutex
-	browserDuplicateHandoffs     []browserDuplicateHandoff
+	browserDuplicateNotices      []browserDuplicateNotice
 	systemTraffic                *systemTrafficMeter
 	localProxy                   *LocalProxyManager
 	localRouter                  localSystemRouter
@@ -112,6 +112,7 @@ func (u *UIServer) setupRoutes() *http.ServeMux {
 	// API Routes
 	mux.HandleFunc("/api/status", u.handleStatus)
 	mux.HandleFunc("/api/download-networks", u.handleDownloadNetworks)
+	mux.HandleFunc("/api/network-binding-status", u.handleNetworkBindingStatus)
 	mux.HandleFunc("/api/download-location", u.handleDownloadLocation)
 	mux.HandleFunc("/api/browser-integration", u.handleBrowserIntegration)
 	mux.HandleFunc("/api/browser-integration/heartbeat", u.handleBrowserIntegrationHeartbeat)

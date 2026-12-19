@@ -33,6 +33,7 @@ public sealed class DownloadNetworkSnapshot
 
 public sealed class DownloadSnapshot
 {
+    public string Kind { get; set; } = "download";
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
     public string State { get; set; } = "";
@@ -43,12 +44,22 @@ public sealed class DownloadSnapshot
     public long SpeedBps { get; set; }
     public double Progress { get; set; }
     public bool CanResume { get; set; }
+    public bool AddressRefreshRequired { get; set; }
+    public bool SinglePath { get; set; }
+    public string MatchReason { get; set; } = "";
     public string Error { get; set; } = "";
     public DateTimeOffset AddedAt { get; set; }
     public List<DownloadNetworkSnapshot> Networks { get; set; } = [];
     public string ProgressText => $"{Progress.ToString("0.0", CultureInfo.InvariantCulture)}%";
-    public string DownloadedText => $"{FormatBytes(Downloaded)} / {FormatBytes(Size)}";
+    public string DownloadedText => Size > 0 ? $"{FormatBytes(Downloaded)} / {FormatBytes(Size)}" : FormatBytes(Downloaded);
     public string SpeedText => FormatRate(SpeedBps);
+    public string ConflictSummary => string.Join(" · ", new[]
+    {
+        string.Equals(Kind, "torrent", StringComparison.OrdinalIgnoreCase) ? "Torrent" : "Download",
+        State,
+        Size > 0 ? DownloadedText : "",
+        Location
+    }.Where(part => !string.IsNullOrWhiteSpace(part)));
 
     private static string FormatBytes(long bytes) =>
         bytes >= 1024L * 1024 * 1024
@@ -144,6 +155,23 @@ public sealed class SystemProxyStatus
     public string Notice { get; set; } = "";
 }
 
+public sealed class BrowserDuplicateNotice
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Kind { get; set; } = "";
+    public string State { get; set; } = "";
+    public string Action { get; set; } = "";
+}
+
+public sealed class DownloadProbeResponse
+{
+    public long Size { get; set; }
+    public string Filename { get; set; } = "";
+    public bool SupportsRange { get; set; }
+    public string OutputDirectory { get; set; } = "";
+}
+
 public sealed class AdapterViewModel : ObservableModel
 {
     private bool _isSelected = true;
@@ -226,6 +254,8 @@ public sealed class TransferViewModel : ObservableModel
     public long UploadSpeedBps { get; private set; }
     public double Progress { get; private set; }
     public bool CanResume { get; private set; }
+    public bool AddressRefreshRequired { get; private set; }
+    public bool SinglePath { get; private set; }
     public string Error { get; private set; } = "";
     public DateTimeOffset AddedAt { get; private set; }
     public int Peers { get; private set; }
@@ -287,6 +317,8 @@ public sealed class TransferViewModel : ObservableModel
         UploadSpeedBps = 0;
         Progress = snapshot.Progress;
         CanResume = snapshot.CanResume;
+        AddressRefreshRequired = snapshot.AddressRefreshRequired;
+        SinglePath = snapshot.SinglePath;
         Error = snapshot.Error;
         AddedAt = snapshot.AddedAt;
         Networks = snapshot.Networks ?? [];
@@ -314,6 +346,8 @@ public sealed class TransferViewModel : ObservableModel
         UploadSpeedBps = snapshot.UploadSpeedBps;
         Progress = snapshot.Progress;
         CanResume = snapshot.CanResume;
+        AddressRefreshRequired = false;
+        SinglePath = false;
         Error = snapshot.Error;
         AddedAt = snapshot.AddedAt;
         Networks = [];
@@ -379,6 +413,7 @@ public sealed class TransferViewModel : ObservableModel
         OnPropertyChanged(nameof(UploadSpeedBps));
         OnPropertyChanged(nameof(Progress));
         OnPropertyChanged(nameof(CanResume));
+        OnPropertyChanged(nameof(AddressRefreshRequired));
         OnPropertyChanged(nameof(Error));
         OnPropertyChanged(nameof(AddedAt));
         OnPropertyChanged(nameof(Peers));

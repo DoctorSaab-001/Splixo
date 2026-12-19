@@ -1,6 +1,6 @@
 # Splixo
 
-Splixo is a free, open-source multi-WAN connection manager and multi-thread downloader for Windows and Linux. It can use Wi-Fi, Ethernet, or USB-tethered adapters together for supported parallel transfers, including HTTP(S) byte-range downloads and separate torrent peer connections. Its local proxy and optional system-wide router distribute separate network flows; Splixo does not bond a single TCP connection or promise lower gaming ping.
+Splixo is a free, open-source multi-WAN connection manager and multi-thread downloader for Windows, Linux, and macOS. It can use Wi-Fi, Ethernet, or USB-tethered adapters together for supported parallel transfers, including HTTP(S) byte-range downloads and separate torrent peer connections. Its local proxy and optional system-wide router distribute separate network flows; Splixo does not bond a single TCP connection or promise lower gaming ping.
 
 Splixo is the visible product name. The existing GitHub repository URL and legacy executable, storage, and browser-integration identifiers remain unchanged to preserve upgrades and existing integrations.
 
@@ -24,6 +24,8 @@ Pop-Location
 .\dist\Splixo-1.3.0-windows-x64\Splixo.exe
 ```
 
+Building the Windows native desktop interface also requires the .NET 10 SDK; the published app bundles its runtime and does not require .NET or WebView2 to be installed on the user's PC. Windows ships WPF controls, Linux builds a GTK 3 interface, and macOS builds a SwiftUI/AppKit interface.
+
 The script produces a portable folder, a ZIP archive, an unsigned setup installer,
 and SHA-256 files for both release packages. Windows may show an "Unknown publisher"
 warning until the installer is signed with a trusted code-signing certificate.
@@ -32,7 +34,7 @@ The setup installer automatically adds inbound and outbound Windows Defender Fir
 
 For UI development, start Splixo and then run `npm ci` and `npm run dev` from `ui_source`; Vite serves at `http://localhost:5173`.
 
-The Windows app uses an embedded WebView2 window with Splixo's own name and icon rather than opening an Edge app window. Windows may show an "Unknown publisher" warning because this build is not code-signed; the publisher identity can only be verified with a trusted signing certificate.
+The Windows app uses a native WPF desktop interface with the .NET runtime bundled into its executable. The native interface connects to Splixo's local Go service; it does not use WebView2 or open an Edge window. Windows may show an "Unknown publisher" warning because this build is not code-signed; the publisher identity can only be verified with a trusted signing certificate.
 
 ## Run Splixo on Linux
 

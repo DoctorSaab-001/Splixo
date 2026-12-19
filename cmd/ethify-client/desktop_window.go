@@ -1,4 +1,4 @@
-//go:build cgo || windows
+//go:build cgo && wailsdesktop
 
 package main
 
@@ -208,7 +208,7 @@ func dashboardProxyErrorHandler(w http.ResponseWriter, request *http.Request, er
 	}
 }
 
-func openDesktopWindow(dashboardURL string, skipSingleInstance bool, initialTaskbarAction string, shutdownSignals ...<-chan os.Signal) {
+func openWailsDesktopWindow(dashboardURL string, skipSingleInstance bool, initialTaskbarAction string, shutdownSignals ...<-chan os.Signal) {
 	target, err := url.Parse(dashboardURL)
 	if err != nil {
 		log.Printf("[Desktop] Invalid dashboard URL: %v", err)

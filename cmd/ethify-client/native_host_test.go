@@ -18,6 +18,8 @@ func TestNativeMessagingHostRequested(t *testing.T) {
 	}{
 		{name: "explicit host flag", args: []string{"--native-host"}, want: true},
 		{name: "Chromium parent window flag", args: []string{"--parent-window=1234"}, want: true},
+		{name: "Chromium extension origin", args: []string{"chrome-extension://pafggbgldfgopipjlhmcfjohmdbkflpg/"}, want: true},
+		{name: "invalid Chromium extension origin", args: []string{"chrome-extension://not-an-extension/"}, want: false},
 		{name: "normal app launch", args: []string{"--no-browser"}, want: false},
 	}
 	for _, test := range tests {

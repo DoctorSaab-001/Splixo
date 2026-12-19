@@ -180,7 +180,7 @@ func (m *DownloadManager) verifyAndResumeAddress(ctx context.Context, job *downl
 		}
 		defer func() {
 			if err := part.Close(); err != nil {
-				log.Printf("[Downloads] close partial file after URL verification: %v", err)
+				log.Printf("[Downloads] close partial file after URL verification: %s", redactDiagnosticText(err.Error()))
 			}
 		}()
 		for index, complete := range job.oldCompleted {
@@ -345,7 +345,7 @@ func hashRemoteRange(
 	}
 	defer func() {
 		if err := response.Body.Close(); err != nil {
-			log.Printf("[Downloads] close remote range verification response: %v", err)
+			log.Printf("[Downloads] close remote range verification response: %s", redactDiagnosticText(err.Error()))
 		}
 	}()
 	if response.StatusCode != http.StatusPartialContent {

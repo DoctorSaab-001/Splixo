@@ -73,14 +73,12 @@ type DuplicateTorrentPrompt = {
   matches: TorrentDownload[];
 };
 
-type BrowserDuplicateHandoff = {
-  kind?: "download" | "torrent";
-  url: string;
-  filename: string;
-  size: number;
-  headers?: Record<string, string>;
-  outputDirectory: string;
-  matches: Download[];
+type BrowserDuplicateNotice = {
+  id: string;
+  name: string;
+  kind: "download" | "torrent";
+  state: string;
+  action: "already_active" | "resumed" | "already_completed";
 };
 
 type TorrentDownload = {
@@ -1095,48 +1093,24 @@ function App() {
   useEffect(() => {
     let active = true;
     const pollBrowserDuplicate = async () => {
-      if (
-        browserDuplicatePollInFlight.current ||
-        duplicateDownloadPrompt ||
-        addDialog ||
-        downloadDialog ||
-        refreshAddressDialog ||
-        movingTransfer ||
-        propertiesTarget ||
-        removeTarget
-      ) return;
+      if (browserDuplicatePollInFlight.current) return;
       browserDuplicatePollInFlight.current = true;
       try {
-        const handoff = await api<BrowserDuplicateHandoff | null>("/api/browser-downloads/pending");
-        if (!active || !handoff) return;
-        const kind = handoff.kind === "torrent" ||
-          /^magnet:/i.test(handoff.url) ||
-          /\.torrent(?:$|[?#])/i.test(handoff.url) ||
-          /\.torrent$/i.test(handoff.filename)
-          ? "torrent"
-          : "download";
-        const defaultDirectory = handoff.outputDirectory || downloadLocation;
-        const category = downloadCategoryForName(handoff.filename);
-        let outputDirectory = categoryDownloadDirectory(defaultDirectory, category);
-        try {
-          outputDirectory = rememberedDownloadDirectory(category) || outputDirectory;
-        } catch {
-          setNotice("Folder preferences are unavailable in this session.");
+        const notice = await api<BrowserDuplicateNotice | null>("/api/browser-downloads/pending");
+        if (!active || !notice) return;
+        const name = notice.name || (notice.kind === "torrent" ? "Torrent" : "Download");
+        const message = notice.action === "already_completed"
+          ? `${name} is already finished in Splixo.`
+          : notice.action === "resumed"
+            ? `Resumed ${name} in Splixo.`
+            : `${name} is already active in Splixo.`;
+        setNotice(message);
+        const desktopBridge = window.go?.main?.DesktopBridge;
+        if (desktopBridge?.Notify) {
+          void desktopBridge.Notify("Duplicate browser download", message).catch((error: unknown) => {
+            setNotice(error instanceof Error ? error.message : "Could not show a desktop notification.");
+          });
         }
-        setActiveTab(kind === "torrent" ? "torrents" : "downloads");
-        setDuplicateDownloadPrompt({
-          incoming: {
-            kind,
-            url: handoff.url,
-            name: handoff.filename,
-            size: handoff.size,
-            defaultDirectory,
-            category,
-            outputDirectory,
-            headers: handoff.headers,
-          },
-          matches: handoff.matches,
-        });
       } catch (error) {
         if (active && !browserDuplicatePollErrorReported.current) {
           browserDuplicatePollErrorReported.current = true;
@@ -1152,16 +1126,7 @@ function App() {
       active = false;
       window.clearInterval(timer);
     };
-  }, [
-    addDialog,
-    downloadDialog,
-    downloadLocation,
-    duplicateDownloadPrompt,
-    movingTransfer,
-    propertiesTarget,
-    refreshAddressDialog,
-    removeTarget,
-  ]);
+  }, []);
 
   useEffect(() => {
     const refreshRequired = downloadTasks.filter((task) =>
@@ -2732,15 +2697,15 @@ function App() {
                     </div>
                     <div className="duplicate-download-match-actions">
                       <button className="quiet-button" disabled={!canResume || addTransferBusy} onClick={() => chooseDuplicateAction(match, "resume")} type="button">
-                        Resume Existing
+                        Resume existing download
                       </button>
                       <button className="quiet-button" disabled={!canRefresh || addTransferBusy} onClick={() => chooseDuplicateAction(match, "refresh")} type="button">
-                        Update URL
+                        Resume with new link
                       </button>
                       {duplicateDownloadPrompt.incoming.kind !== "torrent" &&
                         !isTorrent && match.state === "completed" && match.name === duplicateDownloadPrompt.incoming.name && (
                         <button className="quiet-button danger" disabled={addTransferBusy} onClick={() => void overwriteDuplicate(match)} type="button">
-                          Overwrite after download
+                          Overwrite existing file
                         </button>
                       )}
                     </div>
@@ -2749,12 +2714,12 @@ function App() {
               })}
             </div>
             <p className="refresh-address-note">
-              Another copy gets a new filename; existing files and partial progress are kept.
+              A separate copy gets the next available numbered filename. Replacements download from the beginning and keep the old file safe until complete.
             </p>
             <div className="download-confirm-actions">
               <button className="quiet-button" onClick={() => setDuplicateDownloadPrompt(undefined)} type="button">Cancel</button>
               <button className="primary-button" disabled={addTransferBusy} onClick={() => void downloadAnyway()} type="button">
-                {addTransferBusy ? "Starting..." : duplicateDownloadPrompt.incoming.kind === "torrent" ? "Add Another Torrent" : "Download Anyway"}
+                {addTransferBusy ? "Starting..." : duplicateDownloadPrompt.incoming.kind === "torrent" ? "Add Another Torrent" : "Add duplicate with numbered name"}
               </button>
             </div>
           </section>

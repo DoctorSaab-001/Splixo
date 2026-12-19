@@ -83,6 +83,13 @@ try {
 
         New-Item -ItemType Directory -Path $StageDir -Force | Out-Null
         New-Item -ItemType Directory -Path $InstallerTempDir -Force | Out-Null
+        dotnet publish (Join-Path $RepoRoot "native\windows\Splixo.Windows.csproj") --configuration Release --runtime win-x64 --self-contained true --output (Join-Path $StageDir "native-ui")
+        if ($LASTEXITCODE -ne 0) {
+            throw "Native Windows UI publish failed."
+        }
+        Move-Item (Join-Path $StageDir "native-ui\Splixo.Windows.exe") (Join-Path $StageDir "Splixo.Windows.exe")
+        Remove-Item -LiteralPath (Join-Path $StageDir "native-ui") -Recurse -Force
+
         $env:GOOS = "windows"
         $env:GOARCH = "amd64"
         $env:CGO_ENABLED = "0"

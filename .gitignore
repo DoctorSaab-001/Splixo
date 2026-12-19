@@ -52,6 +52,8 @@ skills-lock.json
 
 # JavaScript dependencies and generated build output
 **/node_modules/
+native/windows/bin/
+native/windows/obj/
 build/
 release-artifacts/
 

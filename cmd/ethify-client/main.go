@@ -132,6 +132,13 @@ func main() {
 				}
 				return
 			}
+			if taskbarAction == taskbarActionClose {
+				openDesktopWindow(serviceURL, false, taskbarAction)
+				if err := requestExistingServiceShutdown(serviceURL, &http.Client{Timeout: 5 * time.Second}); err != nil {
+					log.Printf("[Taskbar] Could not close running Splixo service: %v", err)
+				}
+				return
+			}
 			if !*noBrowserFlag || taskbarAction != "" {
 				openDesktopWindow(serviceURL, false, taskbarAction)
 			}
@@ -303,6 +310,28 @@ func toggleExistingLocalRouter(serviceURL string, httpClient *http.Client) (bool
 		return false, fmt.Errorf("decode Master Router status: %w", err)
 	}
 	return result.Active, nil
+}
+
+func requestExistingServiceShutdown(serviceURL string, httpClient *http.Client) error {
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 5 * time.Second}
+	}
+	baseURL := strings.TrimRight(serviceURL, "/")
+	req, err := http.NewRequest(http.MethodPost, baseURL+"/api/shutdown", nil)
+	if err != nil {
+		return fmt.Errorf("create shutdown request: %w", err)
+	}
+	req.Header.Set("X-Splixo-Request", "1")
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		// Service may already have exited when the native UI closed.
+		return nil
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("shutdown returned %s", resp.Status)
+	}
+	return nil
 }
 
 func waitForExistingInstanceShutdown(address string) error {

@@ -78,3 +78,27 @@ func TestWaitForDashboardReadyTimesOutIfUnavailable(t *testing.T) {
 		t.Fatalf("waitForDashboardReady() error = %q, want it to contain %q", err, want)
 	}
 }
+
+func TestRequestExistingServiceShutdown(t *testing.T) {
+	var called atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/shutdown" || r.Method != http.MethodPost {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("X-Splixo-Request") != "1" {
+			http.Error(w, "missing header", http.StatusForbidden)
+			return
+		}
+		called.Store(true)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	if err := requestExistingServiceShutdown(server.URL, server.Client()); err != nil {
+		t.Fatalf("requestExistingServiceShutdown() error = %v", err)
+	}
+	if !called.Load() {
+		t.Fatal("expected /api/shutdown to be called")
+	}
+}

@@ -47,7 +47,7 @@ jobs:
       - name: Install Linux desktop build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev
+          sudo apt-get install -y pkg-config libgtk-3-dev
 
       - name: Run tests
         run: go test -v -race ./...
@@ -107,7 +107,7 @@ jobs:
         if: matrix.os == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev
+          sudo apt-get install -y pkg-config libgtk-3-dev
 
       - name: 🛠️ Build ${{ matrix.os }}/${{ matrix.arch }}
         env:
@@ -122,3 +122,11 @@ jobs:
             ldflags="$ldflags -H=windowsgui"
           fi
           go build -ldflags="$ldflags" -o '${{ matrix.target }}' ./cmd/ethify-client
+
+      - name: 🔨 Build GTK native UI
+        if: matrix.os == 'linux'
+        run: go build -trimpath -ldflags="-s -w" -o bin/SplixoNative ./native/linux
+
+      - name: 🔨 Compile macOS native UI
+        if: matrix.os == 'darwin'
+        run: swiftc -target ${{ matrix.arch }}-apple-macos12.0 -framework AppKit -framework SwiftUI native/macos/SplixoNative.swift -o bin/SplixoNative

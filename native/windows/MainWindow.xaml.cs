@@ -32,6 +32,7 @@ namespace Splixo.Windows;
 public partial class MainWindow : Window
 {
     private readonly SplixoApi _api;
+    private readonly WindowsUiPreferences _preferences;
     private readonly DispatcherTimer _refreshTimer = new() { Interval = TimeSpan.FromSeconds(2) };
     private readonly Dictionary<string, TransferViewModel> _transferItems = [];
     private readonly Dictionary<int, AdapterViewModel> _adapterItems = [];
@@ -41,6 +42,10 @@ public partial class MainWindow : Window
     private bool _changingProxyControls;
     private bool _exiting;
     private bool _loaded;
+    private bool _extensionInputInitialized;
+    private DateTime _errorExpiresAt = DateTime.MinValue;
+    private long _currentDownloadRateBps;
+    private long _currentUploadRateBps;
     private string _activeFilter = "downloads:all";
     private Button? _selectedNavigationButton;
     private Forms.NotifyIcon? _trayIcon;
@@ -74,8 +79,10 @@ public partial class MainWindow : Window
             .FirstOrDefault(argument => argument.StartsWith("--service-url=", StringComparison.Ordinal))
             ?.Split('=', 2)[1] ?? "http://127.0.0.1:18889/";
         _api = new SplixoApi(serviceUrl);
+        _preferences = WindowsPreferences.Load();
         InitializeComponent();
         DataContext = this;
+        ShowProgressOnStartMenuItem.IsChecked = _preferences.ShowProgressWindowOnStart;
         _refreshTimer.Tick += async (_, _) => await RefreshAsync();
         InitializeTrayIcon();
     }
@@ -120,12 +127,20 @@ public partial class MainWindow : Window
         _trayIcon.DoubleClick += (_, _) => ShowWindow();
     }
 
+    internal void ShowFromTray() => ShowWindow();
+
+    internal void ExitFromActivation() => ExitApplication();
+
     private void ShowWindow()
     {
         Show();
         ShowInTaskbar = true;
-        WindowState = WindowState.Normal;
+        if (WindowState == WindowState.Minimized)
+            WindowState = WindowState.Normal;
         Activate();
+        Topmost = true;
+        Topmost = false;
+        Focus();
     }
 
     private void ExitApplication()
@@ -220,22 +235,46 @@ public partial class MainWindow : Window
                         : "Off · administrator approval required";
             RouterError.Text = router.LastError;
             RouterError.Visibility = string.IsNullOrWhiteSpace(router.LastError) ? Visibility.Collapsed : Visibility.Visible;
-            RouterStatusPillText.Text = router.Active ? "ON" : "OFF";
-            RouterStatusPill.Background = new SolidColorBrush(router.Active
-                ? Color.FromRgb(22, 58, 53)
-                : Color.FromRgb(34, 43, 51));
-            RouterStatusPillText.Foreground = new SolidColorBrush(router.Active
-                ? Color.FromRgb(100, 216, 155)
-                : Color.FromRgb(147, 160, 168));
+            UpdateRouterStatusPills(router.Active);
 
             var browser = await browserTask;
-            ExtensionIdText.Text = browser.Connected && !string.IsNullOrWhiteSpace(browser.ExtensionID)
-                ? $"Extension ID: {browser.ExtensionID}"
-                : browser.Supported
-                    ? browser.Registered ? "Browser extension: registered · disconnected" : "Browser extension: not registered"
-                    : "Browser extension: unsupported";
+            ExtensionIdText.Text = string.IsNullOrWhiteSpace(browser.ExtensionID)
+                ? "Extension ID unavailable"
+                : $"Extension ID: {browser.ExtensionID}";
+            ExtensionFolderTextBox.Text = browser.ExtensionPath;
+            if (!_extensionInputInitialized && !string.IsNullOrWhiteSpace(browser.ExtensionID))
+            {
+                ExtensionIdInput.Text = browser.ExtensionID;
+                _extensionInputInitialized = true;
+            }
+            ExtensionStatusText.Text = browser.Connected
+                ? "Extension connected"
+                : browser.Registered
+                    ? "Extension registered"
+                    : "Extension not registered";
+            ExtensionStatusText.Foreground = browser.Connected
+                ? (Brush)FindResource("SuccessBrush")
+                : browser.Registered
+                    ? (Brush)FindResource("MutedBrush")
+                    : (Brush)FindResource("DangerBrush");
+            ExtensionStatusText.ToolTip = browser.Connected
+                ? "Browser extension is connected."
+                : browser.Registered
+                    ? "Browser extension is registered but disconnected."
+                    : browser.Supported
+                        ? "Browser extension is not registered."
+                        : "Browser integration is not supported.";
+            BrowserIntegrationStatusText.Text = browser.Connected
+                ? $"Connected · ID {browser.ExtensionID}"
+                : browser.Registered
+                    ? $"Registered in Brave/Chrome/Edge · waiting for browser heartbeat ({browser.ExtensionID})"
+                    : "Load the unpacked browser-extension folder in brave://extensions, then register its 32-character ID below.";
+            if (!string.IsNullOrWhiteSpace(browser.ExtensionID))
+                ExtensionStatusText.ToolTip = $"{ExtensionStatusText.ToolTip}\nExtension ID: {browser.ExtensionID}";
             ConnectionText.Text = "Connected to local service";
             ConnectionDot.Fill = new SolidColorBrush(Color.FromRgb(100, 216, 155));
+            ConnectionStatusBadge.Background = new SolidColorBrush(Color.FromRgb(20, 35, 30));
+            ConnectionStatusBadge.BorderBrush = new SolidColorBrush(Color.FromRgb(36, 71, 58));
 
             var localProxy = await localProxyTask;
             var systemProxy = await systemProxyTask;
@@ -253,9 +292,10 @@ public partial class MainWindow : Window
                     : systemProxy.Enabled ? $"Enabled at {systemProxy.Address}" : "Off · changes Windows per-user proxy settings."
                 : "Windows user proxy settings are available on Windows only.";
 
-            ErrorText.Visibility = Visibility.Collapsed;
-            LastUpdatedText.Text = DateTime.Now.ToString("HH:mm:ss", CultureInfo.CurrentCulture);
+            if (_errorExpiresAt <= DateTime.UtcNow)
+                ErrorText.Visibility = Visibility.Collapsed;
             RestoreSelection(selectedIdentity);
+            await CheckPendingBrowserDuplicateNoticeAsync();
         }
         catch (Exception exception) when (IsServiceException(exception))
         {
@@ -263,8 +303,11 @@ public partial class MainWindow : Window
             _changingProxyControls = false;
             ConnectionText.Text = "Local service unavailable";
             ConnectionDot.Fill = new SolidColorBrush(Color.FromRgb(166, 61, 64));
-            ErrorText.Text = exception.Message;
-            ErrorText.Visibility = Visibility.Visible;
+            ConnectionText.ToolTip = exception.Message;
+            ExtensionStatusText.Text = "Extension status unavailable";
+            ExtensionStatusText.Foreground = (Brush)FindResource("MutedBrush");
+            ConnectionStatusBadge.Background = new SolidColorBrush(Color.FromRgb(43, 23, 26));
+            ConnectionStatusBadge.BorderBrush = new SolidColorBrush(Color.FromRgb(96, 43, 48));
         }
         finally
         {
@@ -397,20 +440,39 @@ public partial class MainWindow : Window
         var torrentUp = torrents.Sum(item => item.UploadSpeedBps);
         var systemDown = traffic.Adapters.Sum(item => item.DownRateBps);
         var systemUp = traffic.Adapters.Sum(item => item.UpRateBps);
-        SplixoSpeedText.Text = $"Splixo: ↓ {FormatRate(downloadDown + torrentDown)}  ↑ {FormatRate(torrentUp)}";
+        _currentDownloadRateBps = downloadDown + torrentDown;
+        _currentUploadRateBps = torrentUp;
+        SplixoSpeedText.Text = $"Splixo: ↓ {FormatRate(_currentDownloadRateBps)}  ↑ {FormatRate(_currentUploadRateBps)}";
         SystemSpeedText.Text = $"System: ↓ {FormatRate(systemDown)}  ↑ {FormatRate(systemUp)}";
         DiskSpaceText.Text = $"Free disk: {FormatBytes(desktopStatus.FreeBytes)}";
 
         var sample = new SpeedSample
         {
-            DownloadMbps = (downloadDown + torrentDown) / 1024d / 1024d,
-            UploadMbps = torrentUp / 1024d / 1024d
+            DownloadMbps = _currentDownloadRateBps / 1024d / 1024d,
+            UploadMbps = _currentUploadRateBps / 1024d / 1024d
         };
         _speedHistory.Enqueue(sample);
         while (_speedHistory.Count > 60)
             _speedHistory.Dequeue();
-        if (InspectorTabs.SelectedIndex == 5 && TransferGrid.SelectedItem is TransferViewModel)
+        if (InspectorTabs.SelectedIndex == 0
+            || (InspectorTabs.SelectedIndex == 5 && TransferGrid.SelectedItem is TransferViewModel))
             RenderInspector();
+    }
+
+    private void UpdateRouterStatusPills(bool active)
+    {
+        var background = new SolidColorBrush(active
+            ? Color.FromRgb(22, 58, 53)
+            : Color.FromRgb(34, 43, 51));
+        var foreground = new SolidColorBrush(active
+            ? Color.FromRgb(100, 216, 155)
+            : Color.FromRgb(147, 160, 168));
+        RouterStatusPillText.Text = active ? "ON" : "OFF";
+        RouterStatusPill.Background = background;
+        RouterStatusPillText.Foreground = foreground;
+        MenuRouterStatusPillText.Text = active ? "Router ON" : "Router OFF";
+        MenuRouterStatusPill.Background = background;
+        MenuRouterStatusPillText.Foreground = foreground;
     }
 
     private void RestoreSelection(string? identity)
@@ -497,9 +559,58 @@ public partial class MainWindow : Window
 
     private async void AddUrl_Click(object sender, RoutedEventArgs e)
     {
-        var source = PromptForSource("Add URL", "Enter a direct download URL or magnet link:");
-        if (string.IsNullOrWhiteSpace(source)) return;
-        await AddSourceAsync(source.Trim(), forceTorrent: false);
+        var indices = SelectedAdapterIndices();
+        if (indices.Length == 0)
+        {
+            ShowError("Select at least one active network adapter first.");
+            return;
+        }
+
+        var defaultDir = "";
+        try
+        {
+            var location = await _api.GetAsync<JsonElement>("api/download-location");
+            if (location.TryGetProperty("directory", out var dirElement))
+                defaultDir = dirElement.GetString() ?? "";
+        }
+        catch
+        {
+            // Fall back to user Downloads directory inside DownloadFileInfoWindow.
+        }
+
+        var initialUrl = "";
+        try
+        {
+            if (System.Windows.Clipboard.ContainsText())
+            {
+                var clip = System.Windows.Clipboard.GetText().Trim();
+                if (clip.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                    clip.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+                    clip.StartsWith("magnet:", StringComparison.OrdinalIgnoreCase))
+                    initialUrl = clip;
+            }
+        }
+        catch
+        {
+            // Clipboard may be locked by another application.
+        }
+
+        var dialog = new DownloadFileInfoWindow(_api, indices, _preferences, defaultDir, initialUrl) { Owner = this };
+        if (dialog.ShowDialog() != true || dialog.Result is not { } info)
+            return;
+
+        if (info.RememberCategoryFolder && !string.IsNullOrWhiteSpace(info.OutputDirectory))
+        {
+            _preferences.CategoryFolders[info.Category] = info.OutputDirectory;
+            WindowsPreferences.Save(_preferences);
+        }
+
+        await AddSourceAsync(
+            info.Source,
+            forceTorrent: false,
+            filename: info.Filename,
+            outputDirectory: info.OutputDirectory,
+            downloadLater: info.DownloadLater);
     }
 
     private async void AddTorrent_Click(object sender, RoutedEventArgs e)
@@ -514,7 +625,7 @@ public partial class MainWindow : Window
         await AddSourceAsync(source.Trim(), forceTorrent: true);
     }
 
-    private string? PromptForSource(string title, string prompt)
+    private string? PromptForSource(string title, string prompt, string initialValue = "")
     {
         var dialog = new Window
         {
@@ -532,11 +643,11 @@ public partial class MainWindow : Window
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         var label = new TextBlock { Text = prompt, Foreground = (Brush)FindResource("InkBrush"), Margin = new Thickness(0, 0, 0, 8) };
-        var textBox = new TextBox { VerticalContentAlignment = VerticalAlignment.Center };
+        var textBox = new TextBox { Text = initialValue, VerticalContentAlignment = VerticalAlignment.Center };
         Grid.SetRow(textBox, 1);
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 12, 0, 0) };
         var cancel = new Button { Content = "Cancel", MinWidth = 82, Margin = new Thickness(0, 0, 8, 0), IsCancel = true };
-        var add = new Button { Content = "Add", MinWidth = 82, IsDefault = true };
+        var add = new Button { Content = "Submit", MinWidth = 82, IsDefault = true };
         add.Click += (_, _) => dialog.DialogResult = true;
         buttons.Children.Add(cancel);
         buttons.Children.Add(add);
@@ -545,11 +656,20 @@ public partial class MainWindow : Window
         root.Children.Add(textBox);
         root.Children.Add(buttons);
         dialog.Content = root;
-        dialog.Loaded += (_, _) => textBox.Focus();
+        dialog.Loaded += (_, _) =>
+        {
+            textBox.Focus();
+            textBox.SelectAll();
+        };
         return dialog.ShowDialog() == true ? textBox.Text : null;
     }
 
-    private async Task AddSourceAsync(string source, bool forceTorrent)
+    private async Task AddSourceAsync(
+        string source,
+        bool forceTorrent,
+        string filename = "",
+        string outputDirectory = "",
+        bool downloadLater = false)
     {
         try
         {
@@ -557,56 +677,154 @@ public partial class MainWindow : Window
             if (indices.Length == 0)
                 throw new InvalidOperationException("Select at least one active network adapter first.");
 
-            if (forceTorrent || IsTorrentSource(source))
+            var isTorrent = forceTorrent || IsTorrentSource(source);
+            DownloadSnapshot? createdDownload = null;
+            try
             {
-                await _api.PostAsync<TorrentSnapshot>("api/torrents", new { source, interfaceIndices = indices });
-            }
-            else
-            {
-                try
+                if (isTorrent)
                 {
-                    await _api.PostAsync<DownloadSnapshot>("api/downloads", new { url = source, interfaceIndices = indices });
+                    await _api.PostAsync<TorrentSnapshot>("api/torrents", new { source, interfaceIndices = indices });
                 }
-                catch (SplixoApiException exception) when (exception.Duplicates is { Count: > 0 } matches)
+                else
                 {
-                    var dialog = new DuplicateConflictWindow(matches) { Owner = this };
-                    if (dialog.ShowDialog() != true || dialog.SelectedMatch is not { } match)
-                        return;
-                    switch (dialog.Choice)
+                    createdDownload = await _api.PostAsync<DownloadSnapshot>("api/downloads", new
                     {
-                        case DuplicateChoice.AddCopy:
-                            await _api.PostAsync<DownloadSnapshot>("api/downloads", new
-                            {
-                                url = source,
-                                interfaceIndices = indices,
-                                allowDuplicate = true
-                            });
-                            break;
-                        case DuplicateChoice.Overwrite:
-                            await _api.PostAsync<DownloadSnapshot>("api/downloads", new
-                            {
-                                url = source,
-                                interfaceIndices = indices,
-                                replaceId = match.Id
-                            });
-                            break;
-                        case DuplicateChoice.Resume:
-                            await _api.PostAsync<DownloadSnapshot>("api/downloads/refresh", new
-                            {
-                                id = match.Id,
-                                url = source,
-                                interfaceIndices = indices
-                            });
-                            break;
-                    }
+                        url = source,
+                        interfaceIndices = indices,
+                        filename,
+                        outputDirectory,
+                        downloadLater
+                    });
                 }
             }
-            ErrorText.Visibility = Visibility.Collapsed;
+            catch (SplixoApiException exception) when (exception.Duplicates is { Count: > 0 } matches)
+            {
+                createdDownload = await ResolveDuplicateConflictAsync(
+                    source, isTorrent, indices, matches, filename, outputDirectory, downloadLater);
+            }
+            ClearError();
             await RefreshAsync();
+            if (!downloadLater && createdDownload is not null && _preferences.ShowProgressWindowOnStart)
+                OpenProgressWindow(createdDownload.Id);
         }
         catch (Exception exception) when (IsServiceException(exception))
         {
             ShowError(exception.Message);
+        }
+    }
+
+    private async Task<DownloadSnapshot?> ResolveDuplicateConflictAsync(
+        string source,
+        bool isTorrent,
+        int[] indices,
+        IReadOnlyList<DownloadSnapshot> matches,
+        string filename,
+        string outputDirectory,
+        bool downloadLater)
+    {
+        DuplicateChoice choice;
+        DownloadSnapshot? match;
+        if (Enum.TryParse<DuplicateChoice>(_preferences.RememberedDuplicateAction, out var remembered) &&
+            remembered != DuplicateChoice.None &&
+            matches.Count > 0)
+        {
+            match = matches[0];
+            choice = remembered;
+            if (choice == DuplicateChoice.Overwrite &&
+                (isTorrent || string.Equals(match.Kind, "torrent", StringComparison.OrdinalIgnoreCase) || match.State != "completed"))
+            {
+                choice = DuplicateChoice.ResumeOrShowComplete;
+            }
+        }
+        else
+        {
+            var dialog = new DuplicateConflictWindow(matches, source, isTorrent) { Owner = this };
+            if (dialog.ShowDialog() != true || dialog.SelectedMatch is not { } selected)
+                return null;
+            match = selected;
+            choice = dialog.Choice;
+            if (dialog.RememberChoice)
+            {
+                _preferences.RememberedDuplicateAction = choice.ToString();
+                WindowsPreferences.Save(_preferences);
+            }
+        }
+
+        switch (choice)
+        {
+            case DuplicateChoice.AddCopy:
+                if (isTorrent)
+                {
+                    await _api.PostAsync<TorrentSnapshot>("api/torrents", new
+                    {
+                        source,
+                        interfaceIndices = indices,
+                        allowDuplicate = true
+                    });
+                    return null;
+                }
+                return await _api.PostAsync<DownloadSnapshot>("api/downloads", new
+                {
+                    url = source,
+                    interfaceIndices = indices,
+                    filename,
+                    outputDirectory,
+                    downloadLater,
+                    allowDuplicate = true
+                });
+            case DuplicateChoice.Overwrite:
+                return await _api.PostAsync<DownloadSnapshot>("api/downloads", new
+                {
+                    url = source,
+                    interfaceIndices = indices,
+                    filename,
+                    outputDirectory,
+                    downloadLater,
+                    replaceId = match.Id
+                });
+            case DuplicateChoice.ResumeOrShowComplete:
+                var matchIsTorrent = string.Equals(match.Kind, "torrent", StringComparison.OrdinalIgnoreCase);
+                if (match.State == "completed")
+                {
+                    var openComplete = MessageBox.Show(this,
+                        $"\"{match.Name}\" is already downloaded.\n\nLocation: {match.Location}\n\nOpen the containing folder now?",
+                        "Download complete", MessageBoxButton.YesNo, MessageBoxImage.Information);
+                    if (openComplete == MessageBoxResult.Yes)
+                    {
+                        var actionPath = matchIsTorrent ? "api/torrents/action" : "api/downloads/action";
+                        await _api.PostAsync(actionPath, new { id = match.Id, action = "open-folder" });
+                    }
+                    return null;
+                }
+                if (match.State is "downloading" or "resuming" or "verifying" or "metadata")
+                {
+                    return matchIsTorrent ? null : match;
+                }
+                if (matchIsTorrent)
+                {
+                    await _api.PostAsync<TorrentSnapshot>("api/torrents/resume", new
+                    {
+                        id = match.Id,
+                        interfaceIndices = indices
+                    });
+                    return null;
+                }
+                if (string.Equals(match.Source, source, StringComparison.OrdinalIgnoreCase))
+                {
+                    return await _api.PostAsync<DownloadSnapshot>("api/downloads/resume", new
+                    {
+                        id = match.Id,
+                        interfaceIndices = indices
+                    });
+                }
+                return await _api.PostAsync<DownloadSnapshot>("api/downloads/refresh", new
+                {
+                    id = match.Id,
+                    url = source,
+                    interfaceIndices = indices
+                });
+            default:
+                return null;
         }
     }
 
@@ -680,7 +898,7 @@ public partial class MainWindow : Window
         try
         {
             await action();
-            ErrorText.Visibility = Visibility.Collapsed;
+            ClearError();
             await RefreshAsync();
         }
         catch (Exception exception) when (IsServiceException(exception))
@@ -689,10 +907,173 @@ public partial class MainWindow : Window
         }
     }
 
+    private void ClearError()
+    {
+        _errorExpiresAt = DateTime.MinValue;
+        ErrorText.Visibility = Visibility.Collapsed;
+    }
+
     private void ShowError(string message)
     {
         ErrorText.Text = message;
+        ErrorText.ToolTip = message;
         ErrorText.Visibility = Visibility.Visible;
+        _errorExpiresAt = DateTime.UtcNow.AddSeconds(12);
+    }
+
+    private async Task CheckPendingBrowserDuplicateNoticeAsync()
+    {
+        var notice = await _api.GetOptionalAsync<BrowserDuplicateNotice>("api/browser-downloads/pending");
+        if (notice is null) return;
+        var name = string.IsNullOrWhiteSpace(notice.Name)
+            ? (notice.Kind == "torrent" ? "Torrent" : "Download")
+            : notice.Name;
+        var message = notice.Action switch
+        {
+            "already_completed" => $"{name} is already complete in Splixo.",
+            "resumed" => $"Resumed {name} in Splixo.",
+            _ => $"{name} is already active in Splixo."
+        };
+        _trayIcon?.ShowBalloonTip(4000, "Duplicate browser download", message, Forms.ToolTipIcon.Info);
+    }
+
+    private void TransferGrid_MouseDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (TransferGrid.SelectedItem is TransferViewModel transfer && !transfer.IsTorrent)
+            OpenProgressWindow(transfer.Id);
+    }
+
+    private void ShowProgressWindow_Click(object sender, RoutedEventArgs e)
+    {
+        if (TransferGrid.SelectedItem is not TransferViewModel transfer || transfer.IsTorrent)
+        {
+            ShowError("Select an HTTP download to view its live progress window.");
+            return;
+        }
+        OpenProgressWindow(transfer.Id);
+    }
+
+    private void OpenProgressWindow(string downloadId)
+    {
+        var window = new DownloadProgressWindow(_api, downloadId, SelectedAdapterIndices) { Owner = this };
+        window.Show();
+    }
+
+    private void ToggleShowProgressOnStart_Click(object sender, RoutedEventArgs e)
+    {
+        _preferences.ShowProgressWindowOnStart = ShowProgressOnStartMenuItem.IsChecked;
+        WindowsPreferences.Save(_preferences);
+    }
+
+    private void ResetDuplicateChoice_Click(object sender, RoutedEventArgs e)
+    {
+        _preferences.RememberedDuplicateAction = null;
+        WindowsPreferences.Save(_preferences);
+        _trayIcon?.ShowBalloonTip(3000, "Splixo", "Duplicate download prompt has been re-enabled.", Forms.ToolTipIcon.Info);
+    }
+
+    private async void RefreshUrl_Click(object sender, RoutedEventArgs e)
+    {
+        if (TransferGrid.SelectedItem is not TransferViewModel transfer || transfer.IsTorrent)
+        {
+            ShowError("Select a paused or failed HTTP download to update its URL.");
+            return;
+        }
+        var updatedUrl = PromptForSource("Update download URL", "Enter the refreshed download URL:", transfer.Source);
+        if (string.IsNullOrWhiteSpace(updatedUrl)) return;
+        var indices = SelectedAdapterIndices();
+        if (indices.Length == 0)
+        {
+            ShowError("Select at least one active network adapter first.");
+            return;
+        }
+        await RunActionAsync(() => _api.PostAsync<DownloadSnapshot>("api/downloads/refresh", new
+        {
+            id = transfer.Id,
+            url = updatedUrl.Trim(),
+            interfaceIndices = indices
+        }));
+    }
+
+    private async void OpenFile_Click(object sender, RoutedEventArgs e)
+    {
+        if (TransferGrid.SelectedItem is not TransferViewModel transfer) return;
+        var path = transfer.IsTorrent ? "api/torrents/action" : "api/downloads/action";
+        await RunActionAsync(() => _api.PostAsync(path, new { id = transfer.Id, action = "open" }));
+    }
+
+    private async void OpenFolder_Click(object sender, RoutedEventArgs e)
+    {
+        if (TransferGrid.SelectedItem is not TransferViewModel transfer) return;
+        var path = transfer.IsTorrent ? "api/torrents/action" : "api/downloads/action";
+        await RunActionAsync(() => _api.PostAsync(path, new { id = transfer.Id, action = "open-folder" }));
+    }
+
+    private void CopyExtensionFolder_Click(object sender, RoutedEventArgs e)
+    {
+        var folder = ExtensionFolderTextBox.Text.Trim();
+        if (string.IsNullOrWhiteSpace(folder))
+        {
+            ShowError("The browser extension folder path is not available yet.");
+            return;
+        }
+        System.Windows.Clipboard.SetText(folder);
+        BrowserIntegrationStatusText.Text = "Copied extension folder path. Load it unpacked in brave://extensions.";
+    }
+
+    private async void RegisterExtension_Click(object sender, RoutedEventArgs e)
+    {
+        var extensionId = ExtensionIdInput.Text.Trim().ToLowerInvariant();
+        if (string.IsNullOrWhiteSpace(extensionId))
+        {
+            ShowError("Enter the 32-character extension ID from Brave or Chrome.");
+            return;
+        }
+        await RunActionAsync(async () =>
+        {
+            var result = await _api.PostAsync<BrowserIntegration>("api/browser-integration", new { extensionId });
+            ExtensionIdInput.Text = result.ExtensionID;
+            _extensionInputInitialized = true;
+        });
+    }
+
+    private async void AllowFirewall_Click(object sender, RoutedEventArgs e)
+    {
+        await RunActionAsync(async () =>
+        {
+            var response = await _api.PostAsync<JsonElement>("api/firewall/setup", new { });
+            var status = response.TryGetProperty("status", out var statusElement)
+                ? statusElement.GetString()
+                : null;
+            if (!string.IsNullOrWhiteSpace(status))
+                _trayIcon?.ShowBalloonTip(3500, "Windows Firewall", status, Forms.ToolTipIcon.Info);
+        });
+    }
+
+    private async void LaunchProxyApp_Click(object sender, RoutedEventArgs e)
+    {
+        var choice = MessageBox.Show(this,
+            "Launch Steam through Splixo's local proxy?\n\nYes: Launch Steam\nNo: Choose another executable (.exe)\nCancel: Close",
+            "Launch App via Proxy", MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
+        if (choice == MessageBoxResult.Cancel) return;
+
+        object body;
+        if (choice == MessageBoxResult.Yes)
+        {
+            body = new { preset = "steam" };
+        }
+        else
+        {
+            var picker = new Microsoft.Win32.OpenFileDialog
+            {
+                Title = "Select application to launch via Splixo proxy",
+                Filter = "Applications (*.exe)|*.exe|All files (*.*)|*.*"
+            };
+            if (picker.ShowDialog(this) != true || string.IsNullOrWhiteSpace(picker.FileName))
+                return;
+            body = new { executable = picker.FileName };
+        }
+        await RunActionAsync(() => _api.PostAsync("api/launch-proxy", body));
     }
 
     private void Navigation_Click(object sender, RoutedEventArgs e)
@@ -706,25 +1087,6 @@ public partial class MainWindow : Window
             button.Background = (Brush)FindResource("AccentSoftBrush");
         }
         _activeFilter = filter;
-        WorkspaceTitle.Text = filter switch
-        {
-            "downloads:all" => "All Downloads",
-            "downloads:downloading" => "Downloading",
-            "downloads:completed" => "Completed Downloads",
-            "downloads:failed" => "Failed Downloads",
-            "torrents:all" => "All Torrents",
-            "torrents:downloading" => "Downloading Torrents",
-            "torrents:seeding" => "Seeding",
-            "torrents:completed" => "Completed Torrents",
-            "torrents:paused" => "Paused Torrents",
-            _ when filter.StartsWith("category:", StringComparison.Ordinal) => filter["category:".Length..],
-            _ => "Transfers"
-        };
-        WorkspaceSubtitle.Text = filter.StartsWith("category:", StringComparison.Ordinal)
-            ? "Downloads organized by file type"
-            : filter.StartsWith("torrents:", StringComparison.Ordinal)
-                ? "Torrent transfers and peer connections"
-                : "Transfers across your selected network adapters";
         ShowTransferWorkspace();
         UpdateVisibleTransfers();
     }
@@ -769,53 +1131,112 @@ public partial class MainWindow : Window
         };
     }
 
-    private UIElement CreateEmptyInspector() =>
-        new TextBlock
-        {
-            Text = "Select a transfer to inspect its details.",
-            Foreground = (Brush)FindResource("MutedBrush"),
-            VerticalAlignment = VerticalAlignment.Center,
-            HorizontalAlignment = HorizontalAlignment.Center
-        };
+    private UIElement CreateEmptyInspector()
+    {
+        var root = new Grid();
+        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) });
+        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var details = new Grid { VerticalAlignment = VerticalAlignment.Center };
+        for (var column = 0; column < 3; column++)
+            details.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        for (var row = 0; row < 3; row++)
+            details.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        AddDetail(details, 0, 0, "Status", "No transfer selected");
+        AddDetail(details, 0, 1, "Size", "—");
+        AddDetail(details, 0, 2, "Progress", "—");
+        AddDetail(details, 1, 0, "Transfer rate", "—");
+        AddDetail(details, 1, 1, "Time left", "—");
+        AddDetail(details, 1, 2, "Connections", "—");
+        AddDetail(details, 2, 0, "Next step", "Add a URL, magnet, or torrent file");
+        Grid.SetColumnSpan(details.Children[^1], 3);
+        root.Children.Add(details);
+        var chart = CreateThroughputChart();
+        Grid.SetColumn(chart, 1);
+        root.Children.Add(chart);
+        return root;
+    }
 
     private UIElement CreateGeneralInspector(TransferViewModel item)
     {
-        var grid = new Grid();
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        AddDetail(grid, 0, 0, "Status", item.DisplayState);
-        AddDetail(grid, 0, 1, "Progress", item.ProgressText);
-        AddDetail(grid, 1, 0, "Transferred", item.DownloadedText);
-        AddDetail(grid, 1, 1, "Transfer rate", item.RateText);
+        var root = new Grid();
+        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) });
+        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var details = new Grid { VerticalAlignment = VerticalAlignment.Center };
+        for (var column = 0; column < 3; column++)
+            details.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        for (var row = 0; row < 3; row++)
+            details.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        AddDetail(details, 0, 0, "Status", item.DisplayState);
+        AddDetail(details, 0, 1, "Size / downloaded", item.DownloadedText);
+        AddDetail(details, 0, 2, "Progress", item.ProgressText);
+        AddDetail(details, 1, 0, "Transfer rate", item.RateText);
+        AddDetail(details, 1, 1, "Time left", item.TimeLeftText);
+        AddDetail(details, 1, 2, "Path", item.SinglePath ? "Single path" : item.ConnectionsText);
         if (item.IsTorrent)
         {
-            AddDetail(grid, 2, 0, "Upload rate", item.UploadRateText);
-            AddDetail(grid, 2, 1, "Peers / pieces", $"{item.Peers} peers · {item.PiecesComplete:N0}/{item.PiecesTotal:N0} pieces");
-            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            AddDetail(grid, 3, 0, "Location", item.Location);
-            AddDetail(grid, 3, 1, "Added", item.AddedAt == default ? "—" : item.AddedAt.ToLocalTime().ToString("g"));
-            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            AddDetail(details, 2, 0, "Upload rate", item.UploadRateText);
+            AddDetail(details, 2, 1, "Peers / pieces", $"{item.Peers:N0} · {item.PiecesComplete:N0}/{item.PiecesTotal:N0}");
+            AddDetail(details, 2, 2, "Saved to", item.Location);
         }
         else
         {
-            AddDetail(grid, 2, 0, "Source", item.Source);
-            AddDetail(grid, 2, 1, "Location", item.Location);
-            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            AddDetail(grid, 3, 0, "Added", item.AddedAt == default ? "—" : item.AddedAt.ToLocalTime().ToString("g"));
-            AddDetail(grid, 3, 1, "Active paths", item.ConnectionsText);
-            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            AddDetail(details, 2, 0, "Source", item.Source);
+            AddDetail(details, 2, 1, "Saved to", item.Location);
+            AddDetail(details, 2, 2, "Added", item.AddedAt == default ? "—" : item.AddedAt.ToLocalTime().ToString("g"));
         }
         if (!string.IsNullOrWhiteSpace(item.Error))
         {
-            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            var error = new TextBlock { Text = item.Error, Foreground = (Brush)FindResource("DangerBrush"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(4, 6, 8, 0) };
-            Grid.SetRow(error, grid.RowDefinitions.Count - 1);
-            Grid.SetColumnSpan(error, 2);
-            grid.Children.Add(error);
+            details.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var error = new TextBlock { Text = item.Error, Foreground = (Brush)FindResource("DangerBrush"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(4, 4, 8, 0) };
+            Grid.SetRow(error, details.RowDefinitions.Count - 1);
+            Grid.SetColumnSpan(error, 3);
+            details.Children.Add(error);
         }
-        return grid;
+        root.Children.Add(details);
+        var chart = CreateThroughputChart();
+        Grid.SetColumn(chart, 1);
+        root.Children.Add(chart);
+        return root;
+    }
+
+    private UIElement CreateThroughputChart()
+    {
+        var chart = new Border
+        {
+            Background = (Brush)FindResource("CanvasBrush"),
+            BorderBrush = (Brush)FindResource("LineBrush"),
+            BorderThickness = new Thickness(1, 0, 0, 0),
+            Padding = new Thickness(11, 4, 4, 0),
+            Margin = new Thickness(3, 0, 0, 0)
+        };
+        var layout = new Grid();
+        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        var heading = new TextBlock
+        {
+            Text = "Live Splixo throughput",
+            Foreground = (Brush)FindResource("MutedBrush"),
+            FontSize = 9,
+            FontWeight = FontWeights.SemiBold
+        };
+        layout.Children.Add(heading);
+        var rates = new TextBlock
+        {
+            Text = $"↓ {FormatRate(_currentDownloadRateBps)}   ↑ {FormatRate(_currentUploadRateBps)}",
+            Foreground = (Brush)FindResource("InkBrush"),
+            FontSize = 10,
+            Margin = new Thickness(0, 3, 0, 2)
+        };
+        Grid.SetRow(rates, 1);
+        layout.Children.Add(rates);
+        var canvas = new Canvas { ClipToBounds = true, Background = Brushes.Transparent };
+        canvas.SizeChanged += (_, _) => DrawSpeedGraph(canvas);
+        canvas.Loaded += (_, _) => DrawSpeedGraph(canvas);
+        Grid.SetRow(canvas, 2);
+        layout.Children.Add(canvas);
+        chart.Child = layout;
+        return chart;
     }
 
     private void AddDetail(Grid grid, int row, int column, string label, string value)
