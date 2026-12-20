@@ -18,7 +18,7 @@ async function main() {
     return;
   }
   const result = await chrome.runtime.sendMessage({
-    type: "ethify-handoff",
+    type: "splixo-handoff",
     url,
   });
   if (result?.accepted) {

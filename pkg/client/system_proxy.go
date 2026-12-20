@@ -69,7 +69,7 @@ func (m *SystemProxyManager) Enable() error {
 		if readErr != nil {
 			return fmt.Errorf("read current Windows proxy settings: %w", readErr)
 		}
-		if isEthifiSystemProxy(current) {
+		if isSplixoSystemProxy(current) {
 			return nil
 		}
 		return errors.New("a Windows proxy restoration is still pending")
@@ -81,7 +81,7 @@ func (m *SystemProxyManager) Enable() error {
 	if err != nil {
 		return fmt.Errorf("read current Windows proxy settings: %w", err)
 	}
-	if isEthifiSystemProxy(original) {
+	if isSplixoSystemProxy(original) {
 		return errors.New("windows already uses Splixo's proxy address without a saved original setting; leaving it unchanged")
 	}
 	if err := m.writeBackup(systemProxyBackup{Settings: original}); err != nil {
@@ -123,7 +123,7 @@ func (m *SystemProxyManager) Disable() error {
 		if readErr != nil {
 			return fmt.Errorf("read current Windows proxy settings: %w", readErr)
 		}
-		if isEthifiSystemProxy(current) {
+		if isSplixoSystemProxy(current) {
 			return errors.New("this Windows proxy setting is not managed by Splixo and will not be overwritten")
 		}
 		return nil
@@ -160,7 +160,7 @@ func (m *SystemProxyManager) restoreLocked() error {
 	if err != nil {
 		return fmt.Errorf("read current Windows proxy settings: %w", err)
 	}
-	if isEthifiSystemProxy(current) {
+	if isSplixoSystemProxy(current) {
 		if err := m.backend.Apply(backup.Settings); err != nil {
 			return fmt.Errorf("restore original Windows proxy settings: %w", err)
 		}
@@ -191,7 +191,7 @@ func (m *SystemProxyManager) Snapshot() SystemProxySnapshot {
 	if current, err := m.backend.Read(); err != nil {
 		snapshot.LastError = err.Error()
 	} else {
-		snapshot.Enabled = isEthifiSystemProxy(current)
+		snapshot.Enabled = isSplixoSystemProxy(current)
 	}
 	if m.backupPath != "" {
 		if _, err := os.Stat(m.backupPath); err == nil {
@@ -221,6 +221,6 @@ func (m *SystemProxyManager) writeBackup(backup systemProxyBackup) error {
 	return nil
 }
 
-func isEthifiSystemProxy(settings systemProxySettings) bool {
+func isSplixoSystemProxy(settings systemProxySettings) bool {
 	return settings.Enabled && settings.Server == windowsSystemProxyAddress
 }

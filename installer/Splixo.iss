@@ -35,9 +35,7 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription:
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [InstallDelete]
-Type: files; Name: "{app}\Ethify.exe"
 Type: files; Name: "{app}\Splixo.exe"
-Type: files; Name: "{app}\EthifyNativeHost.exe"
 
 [Icons]
 Name: "{group}\Splixo"; Filename: "{app}\Splixo.exe"; WorkingDir: "{app}"
@@ -63,7 +61,7 @@ var
   ExitCode: Integer;
 begin
   Exec(ExpandConstant('{sys}\netsh.exe'),
-    'advfirewall firewall delete rule name="Ethify Firewall - ' + Direction + '"',
+    'advfirewall firewall delete rule name="Splixo Legacy Firewall - ' + Direction + '"',
     '', SW_HIDE, ewWaitUntilTerminated, ExitCode);
   Exec(ExpandConstant('{sys}\netsh.exe'),
     'advfirewall firewall delete rule name="Splixo Firewall - ' + Direction + '"',

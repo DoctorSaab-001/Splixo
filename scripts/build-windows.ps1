@@ -18,9 +18,9 @@ $BuildTempDir = Join-Path $env:TEMP ("splixo-build-" + [guid]::NewGuid().ToStrin
 $StageDir = Join-Path $BuildTempDir $PackageName
 $InstallerTempDir = Join-Path $BuildTempDir "installers"
 $ZipTemp = Join-Path $BuildTempDir "$PackageName.zip"
-$ResourceOutput = Join-Path $RepoRoot "cmd\ethify-client\resource.syso"
+$ResourceOutput = Join-Path $RepoRoot "cmd\splixo-client\resource.syso"
 $Icon = Join-Path $RepoRoot "assets\icon.ico"
-$Manifest = Join-Path $RepoRoot "assets\Ethifi.manifest"
+$Manifest = Join-Path $RepoRoot "assets\Splixo.manifest"
 $WintunDll = Join-Path $RepoRoot "pkg\client\wintun_amd64.dll"
 $Rsrc = Join-Path $env:USERPROFILE "go\bin\rsrc.exe"
 $Iscc = Get-Command "ISCC.exe" -ErrorAction SilentlyContinue
@@ -93,11 +93,11 @@ try {
         $env:GOOS = "windows"
         $env:GOARCH = "amd64"
         $env:CGO_ENABLED = "0"
-        go build -tags production -trimpath "-ldflags=-s -w -H=windowsgui -X main.version=$Version" -o (Join-Path $StageDir "Splixo.exe") ./cmd/ethify-client
+        go build -tags production -trimpath "-ldflags=-s -w -H=windowsgui -X main.version=$Version" -o (Join-Path $StageDir "Splixo.exe") ./cmd/splixo-client
         if ($LASTEXITCODE -ne 0) {
             throw "Splixo build failed."
         }
-        go build -tags production -trimpath "-ldflags=-s -w -H=windowsgui -X main.version=$Version" -o (Join-Path $StageDir "EthifyNativeHost.exe") ./cmd/ethify-client
+        go build -tags production -trimpath "-ldflags=-s -w -H=windowsgui -X main.version=$Version" -o (Join-Path $StageDir "SplixoNativeHost.exe") ./cmd/splixo-client
         if ($LASTEXITCODE -ne 0) {
             throw "Splixo Native Messaging host build failed."
         }
@@ -110,7 +110,7 @@ try {
         Copy-Item (Join-Path $RepoRoot "browser-extension") $StageDir -Recurse
 
         Compress-Archive -Path $StageDir -DestinationPath $ZipTemp
-        & $Iscc.Source "/DAppVersion=$Version" "/DStageDir=$StageDir" "/O$InstallerTempDir" (Join-Path $RepoRoot "installer\Ethify.iss")
+        & $Iscc.Source "/DAppVersion=$Version" "/DStageDir=$StageDir" "/O$InstallerTempDir" (Join-Path $RepoRoot "installer\Splixo.iss")
         if ($LASTEXITCODE -ne 0) {
             throw "Inno Setup installer build failed."
         }

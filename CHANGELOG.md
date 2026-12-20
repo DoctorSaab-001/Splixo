@@ -2,12 +2,12 @@
 
 > 🔗 [Back to Project README.md](README.md) | [Contributor Guide](CONTRIBUTING.md)
 
-Ethify product releases are listed first; older entries document prior development history.
+Splixo product releases are listed first; older entries document prior development history.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-> Entries labeled `Ethify` are product releases. Unlabeled entries below the Ethify
+> Entries labeled `Splixo` are product releases. Unlabeled entries below the Splixo
 > releases are retained historical development notes.
 > Historical relay/server entries describe code and release assets that were later
 > removed; they are not current Splixo features.
@@ -31,12 +31,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Updated the Windows release pipeline to build the Splixo desktop app and its native
   messaging host from the same source revision.
 
-## [Ethify 1.1.1] - 2026-11-27
+## [Splixo 1.1.1] - 2026-11-27
 
 ### Installers and publishing
 
 - Added a Windows x64 setup installer and a Debian/Ubuntu amd64 package to the GitHub release workflow.
-- Updated release publishing to upload assets directly to `aa13244296-ux/Ethify`.
+- Updated release publishing to upload assets directly to `aa13244296-ux/Splixo`.
 - Added release checksums and portable Windows, Linux, macOS, and historical relay archives.
 
 ### Download and torrent queues
@@ -50,15 +50,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added live per-adapter router flow and throughput reporting, persistent per-adapter rate caps, and corrected TCP download limiter accounting.
 - Added automatic ranged-download retries on another selected adapter when one adapter fails.
 - Added Linux TCP/UDP adapter binding and physical Ethernet/Wi-Fi interface discovery.
-- Added notification-area minimize/restore behavior and Ethify branding throughout the app.
+- Added notification-area minimize/restore behavior and Splixo branding throughout the app.
 
 ---
 
-## [Ethify 1.0.0] - 2026-11-21
+## [Splixo 1.0.0] - 2026-11-21
 
 ### Windows internet manager
 
-- Added the Ethify-branded native WebView2 desktop app, icon, and Windows release ZIP.
+- Added the Splixo-branded native WebView2 desktop app, icon, and Windows release ZIP.
 - Added resumable HTTP downloads and torrents, Chromium download capture, and per-adapter/process traffic visibility.
 - Added a Wintun IPv4 router that distributes new flows by recent adapter throughput and active flow count.
 - Raised live router egress capacity to 512, set TCP keep-alive and idle cleanup to 30 seconds, and added a four-second adapter retry cooldown.
@@ -66,7 +66,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Known limits
 
 - The router balances separate flows; it does not split a single arbitrary Steam or TCP connection across adapters.
-- Ethify does not inject DLLs into third-party apps. Apps must honor configured proxy environment variables to use Ethify's app-launch proxy.
+- Splixo does not inject DLLs into third-party apps. Apps must honor configured proxy environment variables to use Splixo's app-launch proxy.
 
 ---
 
@@ -221,7 +221,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Graceful fallback to local in-memory party manager when running standalone or disconnected.
 
 ### 💾 Persistent User Configuration & Profile Customization
-- ⚙️ **User Config Store (`pkg/client/config_store.go`, `%APPDATA%\Ethify\user_config.json`)**:
+- ⚙️ **User Config Store (`pkg/client/config_store.go`, `%APPDATA%\Splixo\user_config.json`)**:
   - Atomic JSON persistence for gamer nickname, custom game profiles, custom relay endpoints, and Windows network optimization toggles.
   - Automatically loads and integrates with the active profile catalog on client startup.
 
@@ -251,7 +251,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### 🎮 Zero-Config Standalone Client & Repository Cleanliness
 - 🚀 **Embedded Game Profiles & Community Relays (`pkg/profiles/embedded/`)**:
   - `profiles.json` (11 games, 189 CIDRs) and `relays.json` (15 global community relays across 5 continents) compiled directly into the binary via `//go:embed`.
-  - Gamers can download a single `ethify-client.exe` file and boost immediately without configuration files.
+  - Gamers can download a single `splixo-client.exe` file and boost immediately without configuration files.
 - 🧹 **Repository Cleanliness**:
   - Pruned legacy web prototype and temporary design assets.
   - Self-contained production build.
@@ -330,7 +330,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - ChaCha20-Poly1305 AEAD symmetric session cipher derived via HMAC-SHA256 handshake.
   - 64-bit monotonic sequence counter with RFC 6479 anti-replay sliding-window filter.
   - Cryptographically authenticated dynamic roaming protecting against IP hijacking.
-- 🌐 **Ultra-Lightweight Go Relay Daemon (`cmd/ethify-relay`)**:
+- 🌐 **Ultra-Lightweight Go Relay Daemon (`cmd/splixo-relay`)**:
   - Zero-allocation packet routing, IP masquerade NAT, and TCP MSS clamping.
 
 ## [1.1.1] - 2026-11-09

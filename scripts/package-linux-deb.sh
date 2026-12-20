@@ -35,31 +35,31 @@ REPO_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
 STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT HUP INT TERM
 
-PACKAGE_DIR="$STAGE/ethify"
+PACKAGE_DIR="$STAGE/splixo"
 install -d "$PACKAGE_DIR/DEBIAN" "$PACKAGE_DIR/usr/bin" \
-    "$PACKAGE_DIR/usr/share/applications" "$PACKAGE_DIR/usr/share/doc/ethify" \
-    "$PACKAGE_DIR/usr/share/ethify/browser-extension" \
+    "$PACKAGE_DIR/usr/share/applications" "$PACKAGE_DIR/usr/share/doc/splixo" \
+    "$PACKAGE_DIR/usr/share/splixo/browser-extension" \
     "$PACKAGE_DIR/usr/share/mime/packages" \
     "$PACKAGE_DIR/etc/chromium/native-messaging-hosts"
-install -m 0755 "$CLIENT_BIN" "$PACKAGE_DIR/usr/bin/ethify-client"
+install -m 0755 "$CLIENT_BIN" "$PACKAGE_DIR/usr/bin/splixo-client"
 install -m 0755 "$NATIVE_UI_BIN" "$PACKAGE_DIR/usr/bin/SplixoNative"
-install -m 0644 "$REPO_ROOT/scripts/ethify.desktop" \
-    "$PACKAGE_DIR/usr/share/applications/ethify.desktop"
+install -m 0644 "$REPO_ROOT/scripts/splixo.desktop" \
+    "$PACKAGE_DIR/usr/share/applications/splixo.desktop"
 install -m 0644 "$REPO_ROOT/browser-extension/native-host.json" \
-    "$PACKAGE_DIR/etc/chromium/native-messaging-hosts/com.ethify.native_host.json"
-cat > "$PACKAGE_DIR/usr/share/applications/ethify-torrent.desktop" <<'EOF'
+    "$PACKAGE_DIR/etc/chromium/native-messaging-hosts/com.splixo.native_host.json"
+cat > "$PACKAGE_DIR/usr/share/applications/splixo-torrent.desktop" <<'EOF'
 [Desktop Entry]
 Version=1.0
 Type=Application
 Name=Splixo Torrent
-Exec=/usr/bin/ethify-client %U
+Exec=/usr/bin/splixo-client %U
 Icon=network-wireless
 Terminal=false
 MimeType=application/x-bittorrent;x-scheme-handler/magnet;
 NoDisplay=false
 EOF
 install -d "$PACKAGE_DIR/usr/share/mime/packages"
-cat > "$PACKAGE_DIR/usr/share/mime/packages/ethify-torrent.xml" <<'EOF'
+cat > "$PACKAGE_DIR/usr/share/mime/packages/splixo-torrent.xml" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
   <mime-type type="application/x-bittorrent">
@@ -68,12 +68,12 @@ cat > "$PACKAGE_DIR/usr/share/mime/packages/ethify-torrent.xml" <<'EOF'
   </mime-type>
 </mime-info>
 EOF
-install -m 0644 "$REPO_ROOT/README.md" "$PACKAGE_DIR/usr/share/doc/ethify/README.md"
-install -m 0644 "$REPO_ROOT/LICENSE" "$PACKAGE_DIR/usr/share/doc/ethify/copyright"
-install -m 0644 "$REPO_ROOT"/browser-extension/* "$PACKAGE_DIR/usr/share/ethify/browser-extension/"
+install -m 0644 "$REPO_ROOT/README.md" "$PACKAGE_DIR/usr/share/doc/splixo/README.md"
+install -m 0644 "$REPO_ROOT/LICENSE" "$PACKAGE_DIR/usr/share/doc/splixo/copyright"
+install -m 0644 "$REPO_ROOT"/browser-extension/* "$PACKAGE_DIR/usr/share/splixo/browser-extension/"
 
 cat > "$PACKAGE_DIR/DEBIAN/control" <<EOF
-Package: ethify
+Package: splixo
 Version: $VERSION
 Section: net
 Priority: optional

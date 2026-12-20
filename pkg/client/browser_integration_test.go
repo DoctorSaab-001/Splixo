@@ -28,7 +28,7 @@ func TestValidBrowserExtensionID(t *testing.T) {
 
 func TestBuildBrowserNativeHostManifest(t *testing.T) {
 	id := "abcdefghijklmnopabcdefghijklmnop"
-	executable := filepath.Join(t.TempDir(), "Ethify.exe")
+	executable := filepath.Join(t.TempDir(), "Splixo.exe")
 	manifestBytes, err := buildBrowserNativeHostManifest(executable, id)
 	if err != nil {
 		t.Fatal(err)
@@ -68,14 +68,14 @@ func TestBuildBrowserNativeHostManifest(t *testing.T) {
 }
 
 func TestBuildBrowserNativeHostManifestRejectsInvalidExtensionID(t *testing.T) {
-	if _, err := buildBrowserNativeHostManifest("Ethify.exe", "invalid"); err == nil {
+	if _, err := buildBrowserNativeHostManifest("Splixo.exe", "invalid"); err == nil {
 		t.Fatal("invalid extension ID was accepted")
 	}
 }
 
 func TestBrowserNativeHostExecutablePathUsesPackagedConsoleHost(t *testing.T) {
 	dir := t.TempDir()
-	app := filepath.Join(dir, "Ethify.exe")
+	app := filepath.Join(dir, "Splixo.exe")
 	host := filepath.Join(dir, browserNativeHostExecutableName)
 	if got := browserNativeHostExecutablePath(app); got != app {
 		t.Fatalf("host executable without helper = %q, want fallback %q", got, app)

@@ -32,7 +32,7 @@ type ifReq struct {
 
 func OpenOrCreateWintunAdapter(name, tunnelType, dllPath string) (*WintunAdapter, error) {
 	if name == "" {
-		name = "ethify-tun0"
+		name = "splixo-tun0"
 	}
 
 	f, err := os.OpenFile(cloneDevice, os.O_RDWR, 0)

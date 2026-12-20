@@ -123,15 +123,15 @@ func TestLocalRouterStaleRouteMatchIsExact(t *testing.T) {
 			t.Fatalf("expected split-default route %q to match", prefix)
 		}
 	}
-	if !shouldDeleteLocalRouterRoute(fullTunnelPrefixes[0], "Ethifi Local Router") {
-		t.Fatal("expected Ethifi split-default route to be eligible for cleanup")
+	if !shouldDeleteLocalRouterRoute(fullTunnelPrefixes[0], "Splixo Local Router") {
+		t.Fatal("expected Splixo split-default route to be eligible for cleanup")
 	}
 	for _, test := range []struct {
 		prefix string
 		alias  string
 	}{
 		{prefix: fullTunnelPrefixes[0], alias: "Wi-Fi"},
-		{prefix: "0.0.0.0/0", alias: "Ethifi Local Router"},
+		{prefix: "0.0.0.0/0", alias: "Splixo Local Router"},
 	} {
 		if shouldDeleteLocalRouterRoute(test.prefix, test.alias) {
 			t.Fatalf("unexpected stale route match for %q on %q", test.prefix, test.alias)
@@ -149,7 +149,7 @@ func TestLocalRouterIPv6StaleRouteMatchIsExact(t *testing.T) {
 		if !isLocalRouterIPv6SplitDefaultRoute(prefix) {
 			t.Fatalf("expected IPv6 split-default route %q to match", prefix)
 		}
-		if !shouldDeleteLocalRouterIPv6Route(prefix, "Ethifi Local Router") {
+		if !shouldDeleteLocalRouterIPv6Route(prefix, "Splixo Local Router") {
 			t.Fatalf("expected owned IPv6 route %q to be eligible for cleanup", prefix)
 		}
 	}
@@ -159,8 +159,8 @@ func TestLocalRouterIPv6StaleRouteMatchIsExact(t *testing.T) {
 		alias  string
 	}{
 		{prefix: localRouterIPv6DefaultPrefixes[0], alias: "Wi-Fi"},
-		{prefix: "::/0", alias: "Ethifi Local Router"},
-		{prefix: "8000::/2", alias: "Ethifi Local Router"},
+		{prefix: "::/0", alias: "Splixo Local Router"},
+		{prefix: "8000::/2", alias: "Splixo Local Router"},
 	} {
 		if shouldDeleteLocalRouterIPv6Route(test.prefix, test.alias) {
 			t.Fatalf("unexpected IPv6 route match for %q on %q", test.prefix, test.alias)

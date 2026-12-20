@@ -97,14 +97,14 @@ func TestRequestDashboardShutdownRetriesLegacyHeaderAfterForbidden(t *testing.T)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Splixo-Request") == "1" {
 			headers = append(headers, "X-Splixo-Request")
-		} else if r.Header.Get("X-Ethify-Request") == "1" {
-			headers = append(headers, "X-Ethify-Request")
+		} else if r.Header.Get("X-Splixo-Legacy-Request") == "1" {
+			headers = append(headers, "X-Splixo-Legacy-Request")
 		}
 		if r.Header.Get("X-Splixo-Request") == "1" {
 			http.Error(w, "legacy server", http.StatusForbidden)
 			return
 		}
-		if r.Header.Get("X-Ethify-Request") != "1" {
+		if r.Header.Get("X-Splixo-Legacy-Request") != "1" {
 			t.Errorf("shutdown request headers = %v; want a supported request header", r.Header)
 			http.Error(w, "missing request header", http.StatusForbidden)
 			return
@@ -116,7 +116,7 @@ func TestRequestDashboardShutdownRetriesLegacyHeaderAfterForbidden(t *testing.T)
 	if err := requestDashboardShutdown(server.URL, server.Client()); err != nil {
 		t.Fatalf("requestDashboardShutdown() error = %v", err)
 	}
-	if len(headers) != 2 || headers[0] != "X-Splixo-Request" || headers[1] != "X-Ethify-Request" {
+	if len(headers) != 2 || headers[0] != "X-Splixo-Request" || headers[1] != "X-Splixo-Legacy-Request" {
 		t.Fatalf("request headers = %v; want current header then legacy header", headers)
 	}
 }

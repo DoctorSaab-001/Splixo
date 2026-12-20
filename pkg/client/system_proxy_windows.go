@@ -21,7 +21,7 @@ func systemProxyBackupPath() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("find user configuration directory: %w", err)
 	}
-	return filepath.Join(dir, "Ethifi", "system-proxy-backup.json"), nil
+	return filepath.Join(dir, "Splixo", "system-proxy-backup.json"), nil
 }
 
 type windowsSystemProxyBackend struct{}

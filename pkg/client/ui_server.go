@@ -19,8 +19,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/aa13244296-ux/ethify/pkg/profiles"
-	"github.com/aa13244296-ux/ethify/web"
+	"github.com/aa13244296-ux/splixo/pkg/profiles"
+	"github.com/aa13244296-ux/splixo/web"
 )
 
 // UIServer serves the modern Gaming Booster Dashboard and REST API.
@@ -812,7 +812,7 @@ func (u *UIServer) handleRelaunchAdmin(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"success": false, "status": "Please run with 'sudo ./ethify-client' in terminal", "isAdmin": false})
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": false, "status": "Please run with 'sudo ./splixo-client' in terminal", "isAdmin": false})
 		return
 	}
 

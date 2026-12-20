@@ -81,7 +81,7 @@ func (b *DesktopBridge) RestartAsAdministrator() error {
 }
 
 func requestDashboardShutdown(dashboardURL string, client *http.Client) error {
-	for _, header := range []string{"X-Splixo-Request", "X-Ethify-Request"} {
+	for _, header := range []string{"X-Splixo-Request", "X-Splixo-Legacy-Request"} {
 		request, err := http.NewRequest(http.MethodPost, strings.TrimRight(dashboardURL, "/")+"/api/shutdown", nil)
 		if err != nil {
 			return err
@@ -95,7 +95,7 @@ func requestDashboardShutdown(dashboardURL string, client *http.Client) error {
 		if response.StatusCode == http.StatusOK {
 			return nil
 		}
-		if response.StatusCode != http.StatusForbidden || header == "X-Ethify-Request" {
+		if response.StatusCode != http.StatusForbidden || header == "X-Splixo-Legacy-Request" {
 			return fmt.Errorf("request existing Splixo instance to shut down: %s", response.Status)
 		}
 	}
@@ -382,10 +382,10 @@ func startTray(bridge *DesktopBridge) {
 						refreshTaskbarJumpList(active)
 					case <-resumeItem.ClickedCh:
 						ctx := bridge.runtimeContext()
-						wailsruntime.EventsEmit(ctx, "ethify:tray-action", "resume-all")
+						wailsruntime.EventsEmit(ctx, "splixo:tray-action", "resume-all")
 						wailsruntime.WindowShow(ctx)
 					case <-pauseItem.ClickedCh:
-						wailsruntime.EventsEmit(bridge.runtimeContext(), "ethify:tray-action", "pause-all")
+						wailsruntime.EventsEmit(bridge.runtimeContext(), "splixo:tray-action", "pause-all")
 					}
 				}
 			}()

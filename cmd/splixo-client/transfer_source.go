@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aa13244296-ux/ethify/pkg/client"
+	"github.com/aa13244296-ux/splixo/pkg/client"
 )
 
 func transferSourceArgument(args []string) string {

@@ -29,7 +29,7 @@ go test ./... -timeout 120s
 To run the client in a desktop environment:
 
 ```sh
-go run ./cmd/ethify-client
+go run ./cmd/splixo-client
 ```
 
 The dashboard is served locally at `http://127.0.0.1:18889` by default.

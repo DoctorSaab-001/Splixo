@@ -159,7 +159,7 @@ func setPinnedTaskbarShortcutAppID() error {
 	}
 	taskbarDir := filepath.Join(appData, "Microsoft", "Internet Explorer", "Quick Launch", "User Pinned", "TaskBar")
 	var shortcut string
-	for _, name := range []string{"Splixo.lnk", "Ethify.lnk"} {
+	for _, name := range []string{"Splixo.lnk"} {
 		candidate := filepath.Join(taskbarDir, name)
 		if _, err := os.Stat(candidate); err == nil {
 			shortcut = candidate

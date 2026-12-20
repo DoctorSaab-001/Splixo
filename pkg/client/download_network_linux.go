@@ -30,7 +30,7 @@ func isPhysicalLinuxInterfaceName(name string) bool {
 		return false
 	}
 	for _, excluded := range []string{
-		"lo", "ethify", "docker", "veth", "br-", "virbr", "tun", "tap",
+		"lo", "splixo", "docker", "veth", "br-", "virbr", "tun", "tap",
 		"cni", "flannel", "tailscale", "wg", "podman",
 	} {
 		if name == excluded || strings.HasPrefix(name, excluded) {

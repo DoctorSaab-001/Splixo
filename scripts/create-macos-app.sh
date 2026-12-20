@@ -19,8 +19,8 @@ APP_DIR="${DEST_DIR}/Splixo.app"
 mkdir -p "${APP_DIR}/Contents/MacOS"
 mkdir -p "${APP_DIR}/Contents/Resources"
 
-cp "$SRC_BIN" "${APP_DIR}/Contents/MacOS/ethify-client"
-chmod +x "${APP_DIR}/Contents/MacOS/ethify-client"
+cp "$SRC_BIN" "${APP_DIR}/Contents/MacOS/splixo-client"
+chmod +x "${APP_DIR}/Contents/MacOS/splixo-client"
 cp "$NATIVE_UI_BIN" "${APP_DIR}/Contents/MacOS/SplixoNative"
 chmod +x "${APP_DIR}/Contents/MacOS/SplixoNative"
 
@@ -30,9 +30,9 @@ cat << EOF > "${APP_DIR}/Contents/Info.plist"
 <plist version="1.0">
 <dict>
     <key>CFBundleExecutable</key>
-    <string>ethify-client</string>
+    <string>splixo-client</string>
     <key>CFBundleIdentifier</key>
-    <string>org.thanhnguyen.ethify</string>
+    <string>org.thanhnguyen.splixo</string>
     <key>CFBundleName</key>
     <string>Splixo</string>
     <key>CFBundleDisplayName</key>

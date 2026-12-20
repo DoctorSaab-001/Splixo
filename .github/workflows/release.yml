@@ -110,14 +110,14 @@ jobs:
           mkdir -p dist
 
           # 1. Linux amd64 client and native GTK interface
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o dist/ethify-client-linux-amd64 ./cmd/ethify-client
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o dist/splixo-client-linux-amd64 ./cmd/splixo-client
           CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/SplixoNative ./native/linux
 
       - name: 📦 Build Debian installer
         env:
           VERSION: ${{ needs.detect.outputs.version }}
         run: |
-          sh scripts/package-linux-deb.sh dist/ethify-client-linux-amd64 dist/SplixoNative "$VERSION" release-artifacts
+          sh scripts/package-linux-deb.sh dist/splixo-client-linux-amd64 dist/SplixoNative "$VERSION" release-artifacts
 
       - name: 📦 Package Archives
         env:
@@ -127,12 +127,12 @@ jobs:
 
           # 🐧 Linux Client TAR.GZ
           mkdir -p pack-linux
-          cp dist/ethify-client-linux-amd64 pack-linux/ethify-client
+          cp dist/splixo-client-linux-amd64 pack-linux/splixo-client
           cp dist/SplixoNative pack-linux/SplixoNative
-          chmod +x pack-linux/ethify-client
+          chmod +x pack-linux/splixo-client
           cp scripts/start-linux.sh pack-linux/start.sh
           chmod +x pack-linux/start.sh
-          cp scripts/ethify.desktop pack-linux/
+          cp scripts/splixo.desktop pack-linux/
           cp -r configs pack-linux/
           cp README.md LICENSE pack-linux/
           tar -czvf release-artifacts/splixo-${TAG}-linux-amd64.tar.gz -C pack-linux .
@@ -169,9 +169,9 @@ jobs:
           VERSION: ${{ needs.detect.outputs.version }}
         run: |
           mkdir -p dist
-          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o dist/ethify-client-darwin-arm64 ./cmd/ethify-client
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o dist/splixo-client-darwin-arm64 ./cmd/splixo-client
           swiftc -target arm64-apple-macos12.0 -framework AppKit -framework SwiftUI native/macos/SplixoNative.swift -o dist/SplixoNative
-          sh scripts/create-macos-app.sh dist/ethify-client-darwin-arm64 dist "$VERSION" dist/SplixoNative
+          sh scripts/create-macos-app.sh dist/splixo-client-darwin-arm64 dist "$VERSION" dist/SplixoNative
           ditto -c -k --sequesterRsrc --keepParent dist/Splixo.app "dist/splixo-${VERSION}-macos-arm64.zip"
 
       - name: Upload macOS release asset
@@ -230,7 +230,7 @@ jobs:
           VERSION: ${{ needs.detect.outputs.version }}
         run: |
           go install github.com/akavel/rsrc@v0.10.2
-          & "$env:USERPROFILE\go\bin\rsrc.exe" -arch amd64 -ico assets\icon.ico -manifest assets\Ethifi.manifest -o cmd\ethify-client\resource.syso
+          & "$env:USERPROFILE\go\bin\rsrc.exe" -arch amd64 -ico assets\icon.ico -manifest assets\Splixo.manifest -o cmd\splixo-client\resource.syso
           if ($LASTEXITCODE -ne 0) { throw "Windows resource compilation failed." }
 
           $stage = "dist\win-stage"
@@ -242,9 +242,9 @@ jobs:
           $env:GOOS = "windows"
           $env:GOARCH = "amd64"
           $env:CGO_ENABLED = "0"
-          go build -tags production -trimpath "-ldflags=-s -w -H=windowsgui -X main.version=$env:VERSION" -o "$stage\Splixo.exe" ./cmd/ethify-client
+          go build -tags production -trimpath "-ldflags=-s -w -H=windowsgui -X main.version=$env:VERSION" -o "$stage\Splixo.exe" ./cmd/splixo-client
           if ($LASTEXITCODE -ne 0) { throw "Splixo Windows build failed." }
-          go build -tags production -trimpath "-ldflags=-s -w -H=windowsgui -X main.version=$env:VERSION" -o "$stage\EthifyNativeHost.exe" ./cmd/ethify-client
+          go build -tags production -trimpath "-ldflags=-s -w -H=windowsgui -X main.version=$env:VERSION" -o "$stage\SplixoNativeHost.exe" ./cmd/splixo-client
           if ($LASTEXITCODE -ne 0) { throw "Splixo Native Messaging host build failed." }
           Copy-Item README.md, LICENSE, assets\icon.ico -Destination $stage
           Copy-Item configs -Destination $stage -Recurse
@@ -264,7 +264,7 @@ jobs:
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { throw "Inno Setup compiler not found: $iscc" }
-          & $iscc "/DAppVersion=$env:VERSION" "/DStageDir=..\dist\win-stage" installer\Ethify.iss
+          & $iscc "/DAppVersion=$env:VERSION" "/DStageDir=..\dist\win-stage" installer\Splixo.iss
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup packaging failed." }
 
       - name: Upload Windows installer

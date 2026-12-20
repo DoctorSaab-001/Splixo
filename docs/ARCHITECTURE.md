@@ -6,7 +6,7 @@ component.
 
 ## Components
 
-- **Desktop client** (`cmd/ethify-client`) hosts the loopback dashboard and
+- **Desktop client** (`cmd/splixo-client`) hosts the loopback dashboard and
   coordinates downloads, torrents, adapter metrics, and router controls.
 - **Dashboard** (`ui_source/`) presents local status and configuration.
 - **Download manager** splits supported HTTP downloads into independent byte

@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 )
 
-var ethifyFirewallRules = []struct {
+var splixoFirewallRules = []struct {
 	name      string
 	direction string
 }{
@@ -17,9 +17,9 @@ var ethifyFirewallRules = []struct {
 	{name: "Splixo Firewall - Outbound", direction: "out"},
 }
 
-var legacyEthifyFirewallRuleNames = []string{
-	"Ethify Firewall - Inbound",
-	"Ethify Firewall - Outbound",
+var legacySplixoFirewallRuleNames = []string{
+	"Splixo Legacy Firewall - Inbound",
+	"Splixo Legacy Firewall - Outbound",
 }
 
 func RequestWindowsFirewallSetup() (string, error) {
@@ -52,13 +52,13 @@ func InstallWindowsFirewallRules() error {
 		return fmt.Errorf("locate Windows System32: SystemRoot is not set")
 	}
 	netsh := filepath.Join(systemRoot, "System32", "netsh.exe")
-	for _, name := range legacyEthifyFirewallRuleNames {
+	for _, name := range legacySplixoFirewallRuleNames {
 		output, err := execHidden(netsh, "advfirewall", "firewall", "delete", "rule", "name="+name).CombinedOutput()
 		if err != nil && !isMissingFirewallRule(output) {
 			return fmt.Errorf("remove legacy firewall rule %q: %w", name, err)
 		}
 	}
-	for _, rule := range ethifyFirewallRules {
+	for _, rule := range splixoFirewallRules {
 		args := []string{
 			"advfirewall", "firewall", "add", "rule",
 			"name=" + rule.name,

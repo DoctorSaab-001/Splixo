@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/aa13244296-ux/ethify/pkg/profiles"
+	"github.com/aa13244296-ux/splixo/pkg/profiles"
 )
 
 // UserConfig represents the persistent settings and custom entries of the gamer.
@@ -81,7 +81,7 @@ func NewConfigStore(customPath string) *ConfigStore {
 }
 
 func resolveConfigPath(appData string) string {
-	dir := filepath.Join(appData, "Ethify")
+	dir := filepath.Join(appData, "Splixo")
 	path := filepath.Join(dir, "user_config.json")
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return filepath.Join(appData, "user_config.json")

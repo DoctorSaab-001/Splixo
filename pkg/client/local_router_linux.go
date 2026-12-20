@@ -25,7 +25,7 @@ import (
 )
 
 const (
-	linuxRouterInterface = "ethify0"
+	linuxRouterInterface = "splixo0"
 	linuxRouterAddress   = "10.77.0.1/24"
 	linuxRouterMTU       = 1500
 	linuxRouterMark      = 0x45544859

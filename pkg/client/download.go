@@ -522,7 +522,7 @@ func ListDownloadNetworks() ([]DownloadNetwork, error) {
 				continue
 			}
 		}
-		if strings.Contains(strings.ToLower(iface.Name), "ethify") {
+		if strings.Contains(strings.ToLower(iface.Name), "splixo") {
 			continue
 		}
 		addresses, err := iface.Addrs()
@@ -3201,5 +3201,5 @@ func defaultDownloadDirectory() string {
 	if current, err := user.Current(); err == nil && current.HomeDir != "" {
 		return filepath.Join(current.HomeDir, "Downloads")
 	}
-	return filepath.Join(os.TempDir(), "Ethifi Downloads")
+	return filepath.Join(os.TempDir(), "Splixo Downloads")
 }

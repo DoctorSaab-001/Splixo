@@ -102,8 +102,8 @@ func TestStartProxyAppPassesProxyEnvironmentToChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	resultPath := filepath.Join(t.TempDir(), "proxy-env.json")
-	t.Setenv("ETHIFI_PROXY_CHILD_TEST", "1")
-	t.Setenv("ETHIFI_PROXY_CHILD_RESULT", resultPath)
+	t.Setenv("SPLIXO_PROXY_CHILD_TEST", "1")
+	t.Setenv("SPLIXO_PROXY_CHILD_RESULT", resultPath)
 
 	pid, err := startProxyApp(executable, []string{"-test.run=^TestProxyLaunchChildProcess$"})
 	if err != nil {
@@ -138,7 +138,7 @@ func TestStartProxyAppPassesProxyEnvironmentToChild(t *testing.T) {
 }
 
 func TestProxyLaunchChildProcess(t *testing.T) {
-	if os.Getenv("ETHIFI_PROXY_CHILD_TEST") != "1" {
+	if os.Getenv("SPLIXO_PROXY_CHILD_TEST") != "1" {
 		return
 	}
 
@@ -150,7 +150,7 @@ func TestProxyLaunchChildProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resultPath := os.Getenv("ETHIFI_PROXY_CHILD_RESULT")
+	resultPath := os.Getenv("SPLIXO_PROXY_CHILD_RESULT")
 	temporaryPath := resultPath + ".tmp"
 	if err := os.WriteFile(temporaryPath, data, 0o600); err != nil {
 		t.Fatal(err)

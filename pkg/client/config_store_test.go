@@ -8,11 +8,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aa13244296-ux/ethify/pkg/profiles"
+	"github.com/aa13244296-ux/splixo/pkg/profiles"
 )
 
 func TestConfigStorePersistence(t *testing.T) {
-	tempDir, err := os.MkdirTemp("", "ethify_cfg_test_*")
+	tempDir, err := os.MkdirTemp("", "splixo_cfg_test_*")
 	if err != nil {
 		t.Fatalf("failed to create temp dir: %v", err)
 	}
@@ -66,12 +66,12 @@ func TestConfigStorePersistence(t *testing.T) {
 	}
 }
 
-func TestConfigStoreUsesEthifyAppDataPath(t *testing.T) {
+func TestConfigStoreUsesSplixoAppDataPath(t *testing.T) {
 	appData := t.TempDir()
 	t.Setenv("APPDATA", appData)
 
 	store := NewConfigStore("")
-	want := filepath.Join(appData, "Ethify", "user_config.json")
+	want := filepath.Join(appData, "Splixo", "user_config.json")
 	if store.filePath != want {
 		t.Fatalf("config path = %q, want %q", store.filePath, want)
 	}

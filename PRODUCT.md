@@ -42,7 +42,7 @@ The Go client hosts Splixo's transfer and routing services locally. Each desktop
 ## Evidence on Hand
 
 - Splixo application artwork and Windows icon in `assets/`.
-- Native desktop shell in `cmd/ethify-client/` and application artwork in `assets/`.
+- Native desktop shell in `cmd/splixo-client/` and application artwork in `assets/`.
 - Local dashboard endpoints for status, downloads, torrents, traffic, adapters, and routing.
 
 ## Product Principles

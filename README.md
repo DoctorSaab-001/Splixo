@@ -4,15 +4,15 @@ Splixo is a free, open-source multi-WAN connection manager and multi-thread down
 
 Splixo is the visible product name. The existing GitHub repository URL and legacy executable, storage, and browser-integration identifiers remain unchanged to preserve upgrades and existing integrations.
 
-**Download:** [Latest release and installers](https://github.com/aa13244296-ux/Ethify/releases/latest) · [Roadmap](ROADMAP.md)
+**Download:** [Latest release and installers](https://github.com/aa13244296-ux/Splixo/releases/latest) · [Roadmap](ROADMAP.md)
 
 ## Run Splixo on Windows
 
-1. Download and run the Windows x64 setup installer from the [latest release](https://github.com/aa13244296-ux/Ethify/releases/latest).
+1. Download and run the Windows x64 setup installer from the [latest release](https://github.com/aa13244296-ux/Splixo/releases/latest).
 2. Launch Splixo from the Start menu or desktop shortcut and approve the Windows UAC prompt; administrator rights are needed for the system-wide Wintun router.
 3. The Splixo desktop app opens in its own window. Closing the window hides Splixo to the notification area beside the clock; click its tray icon to reopen it, or right-click and choose **Exit** to shut it down. Leave **System-wide local router** off until you intentionally want to route IPv4 traffic through Splixo.
 
-![Splixo Windows dashboard](docs/screenshots/ethifi-dashboard.png)
+![Splixo Windows dashboard](docs/screenshots/splixo-dashboard.png)
 
 To build the packaged app from source, install the frontend dependencies once:
 
@@ -38,7 +38,7 @@ The Windows app uses a native WPF desktop interface with the .NET runtime bundle
 
 ## Run Splixo on Linux
 
-The Linux installer is a Debian/Ubuntu `.deb` package available from the [latest release](https://github.com/aa13244296-ux/Ethify/releases/latest). Install it with:
+The Linux installer is a Debian/Ubuntu `.deb` package available from the [latest release](https://github.com/aa13244296-ux/Splixo/releases/latest). Install it with:
 
 ```bash
 sudo apt install ./splixo_*_amd64.deb
@@ -48,7 +48,7 @@ Then launch **Splixo** from your desktop's application menu. The package install
 
 ```bash
 make client-linux
-./bin/ethify-client-linux-amd64
+./bin/splixo-client-linux-amd64
 ```
 
 Direct downloads can use one active physical IPv4 adapter; select two or more to distribute ranges across links. The server must support HTTP byte ranges and be reachable over every selected adapter. Linux torrents distribute separate peer connections over selected adapters; one peer connection is not split. The Linux system-wide router uses a local TUN device; Wintun is the Windows backend.
@@ -80,11 +80,11 @@ The app-usage panel under the download speed chart reports current IPv4 TCP data
 Splixo probes each selected adapter before starting. The server must support HTTP byte ranges and be reachable over both connections; otherwise Splixo reports the problem instead of silently downloading over just one link. The dashboard reports actual bytes and rates per adapter.
 If an adapter fails during a ranged download, Splixo retries the affected chunk over another selected adapter instead of aborting the whole download.
 
-Downloads can be paused and resumed from the **Downloads** tab, including after Splixo closes or Windows restarts. Temporary internet failures are retried automatically with increasing delays, and the retry continues when a usable adapter comes back online. If a link expires or the server changes the file, Splixo opens **Update URL**; it checks the replacement before reusing any saved progress. Partial files remain in the output folder; private checkpoints are stored in Splixo's per-user resume folder (the legacy Ethifi app-data path) or a hidden `.ethifi-resume` folder for a custom output folder. Only completed byte ranges are kept; an interrupted range is downloaded again. Resume requires the server to still provide the same file and support byte ranges.
+Downloads can be paused and resumed from the **Downloads** tab, including after Splixo closes or Windows restarts. Temporary internet failures are retried automatically with increasing delays, and the retry continues when a usable adapter comes back online. If a link expires or the server changes the file, Splixo opens **Update URL**; it checks the replacement before reusing any saved progress. Partial files remain in the output folder; private checkpoints are stored in Splixo's per-user resume folder (the legacy Splixo app-data path) or a hidden `.splixo-resume` folder for a custom output folder. Only completed byte ranges are kept; an interrupted range is downloaded again. Resume requires the server to still provide the same file and support byte ranges.
 
 ## Catch browser downloads
 
-The Chromium extension works with Brave and other Chromium browsers on Windows and Linux. On Linux, the `.deb` includes it at `/usr/share/ethify/browser-extension`; on Windows, Splixo shows the exact `browser-extension` folder in **Options → Browser Integration**. In Brave, open `brave://extensions`, enable **Developer mode**, choose **Load unpacked** with that folder, then copy the displayed extension ID into Splixo and click **Register Brave/Chrome Extension ID**. Registration writes the per-user Native Messaging host entries for Brave, Chrome, and Edge; no manual registry edits or Administrator privileges are required. The extension is not automatically enabled. **Catch supported downloads** is enabled by default after loading; use the extension popup to turn it off. Splixo must be running at `http://127.0.0.1:18889`.
+The Chromium extension works with Brave and other Chromium browsers on Windows and Linux. On Linux, the `.deb` includes it at `/usr/share/splixo/browser-extension`; on Windows, Splixo shows the exact `browser-extension` folder in **Options → Browser Integration**. In Brave, open `brave://extensions`, enable **Developer mode**, choose **Load unpacked** with that folder, then copy the displayed extension ID into Splixo and click **Register Brave/Chrome Extension ID**. Registration writes the per-user Native Messaging host entries for Brave, Chrome, and Edge; no manual registry edits or Administrator privileges are required. The extension is not automatically enabled. **Catch supported downloads** is enabled by default after loading; use the extension popup to turn it off. Splixo must be running at `http://127.0.0.1:18889`.
 
 The extension hands off supported direct HTTP(S) downloads with the browser's Cookie, Referer, and User-Agent headers sent to Splixo's loopback service. Splixo tests range support on selected adapters, falls back to a single-stream download when ranges are rejected, and the extension cancels Brave's original transfer as soon as Splixo accepts the handoff. If Splixo rejects the URL or cannot start, the browser download continues. Direct `.torrent` file downloads are handed to Splixo's torrent queue; if Splixo is unavailable, the browser download continues. Redirects use Go's standard sensitive-header forwarding rules. Magnet links and magnet-page navigation are not intercepted.
 

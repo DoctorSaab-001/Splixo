@@ -28,8 +28,8 @@ import (
 )
 
 const (
-	localRouterAdapterName            = "Ethifi Local Router"
-	localRouterTunnelType             = "Ethifi"
+	localRouterAdapterName            = "Splixo Local Router"
+	localRouterTunnelType             = "Splixo"
 	localRouterMTU                    = 1500
 	localRouterTCPWorkers             = localRouterEgressLimit
 	localRouterUDPWorkers             = 32

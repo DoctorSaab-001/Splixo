@@ -17,11 +17,11 @@ func isLocalRouterIPv6SplitDefaultRoute(prefix string) bool {
 }
 
 func shouldDeleteLocalRouterRoute(prefix, interfaceAlias string) bool {
-	return isLocalRouterSplitDefaultRoute(prefix) && strings.EqualFold(interfaceAlias, "Ethifi Local Router")
+	return isLocalRouterSplitDefaultRoute(prefix) && strings.EqualFold(interfaceAlias, "Splixo Local Router")
 }
 
 func shouldDeleteLocalRouterIPv6Route(prefix, interfaceAlias string) bool {
-	return isLocalRouterIPv6SplitDefaultRoute(prefix) && strings.EqualFold(interfaceAlias, "Ethifi Local Router")
+	return isLocalRouterIPv6SplitDefaultRoute(prefix) && strings.EqualFold(interfaceAlias, "Splixo Local Router")
 }
 
 func installLocalDefaultRoutes(ifIndex uint32, add, remove func(string, uint32) error) ([]string, error) {

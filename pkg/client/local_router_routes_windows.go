@@ -12,7 +12,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-const localRouterMutexName = `Global\Ethifi.LocalRouter`
+const localRouterMutexName = `Global\Splixo.LocalRouter`
 
 var (
 	initializeIPForwardEntry = windows.NewLazySystemDLL("iphlpapi.dll").NewProc("InitializeIpForwardEntry")

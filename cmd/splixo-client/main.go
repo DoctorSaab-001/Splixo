@@ -15,8 +15,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/aa13244296-ux/ethify/pkg/client"
-	"github.com/aa13244296-ux/ethify/pkg/profiles"
+	"github.com/aa13244296-ux/splixo/pkg/client"
+	"github.com/aa13244296-ux/splixo/pkg/profiles"
 	"github.com/gen2brain/beeep"
 )
 
@@ -109,9 +109,9 @@ func main() {
 	// Reuse a running service on any Splixo dashboard port, preferring elevated instances.
 	if !*restartAsAdminFlag && !*serviceModeFlag {
 		checkClient := &http.Client{Timeout: 400 * time.Millisecond}
-		if serviceURL := findExistingEthifyDashboard(checkClient); serviceURL != "" {
+		if serviceURL := findExistingSplixoDashboard(checkClient); serviceURL != "" {
 			address := strings.TrimPrefix(serviceURL, "http://")
-			if err := writeEthifyServiceAddress(address); err != nil {
+			if err := writeSplixoServiceAddress(address); err != nil {
 				log.Printf("[Splixo] Could not update active service address: %v", err)
 			}
 			log.Printf("[Splixo] Reusing running service on %s.", serviceURL)
@@ -195,7 +195,7 @@ func main() {
 	}
 
 	serverErr := make(chan error, 1)
-	if err := writeEthifyServiceAddress(*httpFlag); err != nil {
+	if err := writeSplixoServiceAddress(*httpFlag); err != nil {
 		log.Printf("[Splixo] Could not save local service address: %v", err)
 	}
 	go func() {

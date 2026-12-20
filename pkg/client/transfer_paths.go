@@ -63,7 +63,7 @@ func moveDirectoryPath(source, destination string) (returnErr error) {
 		return nil
 	}
 
-	staging, err := os.MkdirTemp(filepath.Dir(destination), ".ethify-move-*")
+	staging, err := os.MkdirTemp(filepath.Dir(destination), ".splixo-move-*")
 	if err != nil {
 		return fmt.Errorf("create temporary destination: %w", err)
 	}

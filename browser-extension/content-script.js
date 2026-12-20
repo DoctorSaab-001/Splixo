@@ -45,12 +45,12 @@
   });
 
   function reportAltState(pressed) {
-    void chrome.runtime.sendMessage({ type: "ethify-alt-state", pressed });
+    void chrome.runtime.sendMessage({ type: "splixo-alt-state", pressed });
   }
 
   async function splixoIsReady() {
     try {
-      const response = await chrome.runtime.sendMessage({ type: "ethify-is-ready" });
+      const response = await chrome.runtime.sendMessage({ type: "splixo-is-ready" });
       return response?.ready === true;
     } catch {
       return false;
@@ -79,7 +79,7 @@
         }
         try {
           const result = await chrome.runtime.sendMessage({
-            type: "ethify-magnet",
+            type: "splixo-magnet",
             url: link.href,
             referer: location.href,
           });
@@ -111,7 +111,7 @@
       }
       try {
         const result = await chrome.runtime.sendMessage({
-          type: "ethify-link-download",
+          type: "splixo-link-download",
           url: url.href,
           filename: downloadName,
           referer: window.location.href,
@@ -160,7 +160,7 @@
     button.addEventListener("click", () => {
       if (!host.dataset.url) return;
       void chrome.runtime.sendMessage({
-        type: "ethify-media-download",
+        type: "splixo-media-download",
         url: host.dataset.url,
         referer: location.href,
       });

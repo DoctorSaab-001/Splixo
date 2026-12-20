@@ -1,7 +1,7 @@
 {
-  "name": "com.ethify.native_host",
+  "name": "com.splixo.native_host",
   "description": "Starts the local Splixo download service for its browser extension",
-  "path": "/usr/bin/ethify-client",
+  "path": "/usr/bin/splixo-client",
   "type": "stdio",
   "allowed_origins": [
     "chrome-extension://pafggbgldfgopipjlhmcfjohmdbkflpg/"

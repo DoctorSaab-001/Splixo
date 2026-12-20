@@ -5,7 +5,7 @@ paths. It has no relay service, remote tunnel, or server-side session.
 
 | Term | Meaning |
 |---|---|
-| **Client** | The desktop app in `cmd/ethify-client`; it hosts the local dashboard and coordinates supported features. |
+| **Client** | The desktop app in `cmd/splixo-client`; it hosts the local dashboard and coordinates supported features. |
 | **Adapter binding** | Selecting a physical network interface for an individual outbound connection. |
 | **Range download** | Multiple independent HTTP requests for byte ranges of one file, when the origin supports ranges. |
 | **Local proxy** | A loopback service that forwards supported TCP connections directly through selected local adapters. |

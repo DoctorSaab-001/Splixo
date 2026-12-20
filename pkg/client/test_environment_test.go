@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aa13244296-ux/ethify/pkg/profiles"
+	"github.com/aa13244296-ux/splixo/pkg/profiles"
 )
 
 var isolatedTestRoot string
@@ -16,7 +16,7 @@ var realUserDataRoots []string
 
 func TestMain(m *testing.M) {
 	realUserDataRoots = currentUserDataRoots()
-	root, err := os.MkdirTemp("", "ethify-client-tests-")
+	root, err := os.MkdirTemp("", "splixo-client-tests-")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "create isolated test root: %v\n", err)
 		os.Exit(1)

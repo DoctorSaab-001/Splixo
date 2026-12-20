@@ -51,7 +51,7 @@ func TestDiagnosticsImportMergesSettings(t *testing.T) {
 
 	snapshot := map[string]any{
 		"snapshotVersion": 1,
-		"app":             "ethify-client",
+		"app":             "splixo-client",
 		"psksIncluded":    false,
 		"config": map[string]any{
 			"nickname":          "Tester#4321",

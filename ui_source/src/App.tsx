@@ -271,7 +271,7 @@ function categoryDownloadDirectory(defaultDirectory: string, category: string) {
 }
 
 function rememberedDownloadDirectory(category: string) {
-  return window.localStorage.getItem(`ethify.download-directory.${category.toLowerCase()}`) ?? "";
+  return window.localStorage.getItem(`splixo.download-directory.${category.toLowerCase()}`) ?? "";
 }
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
@@ -662,14 +662,14 @@ function App() {
   );
   const systemDownloadSpeed = systemTraffic.adapters.reduce((total, adapter) => total + adapter.downRateBps, 0);
   const systemUploadSpeed = systemTraffic.adapters.reduce((total, adapter) => total + adapter.upRateBps, 0);
-  const ethifyDownloadSpeed =
+  const splixoDownloadSpeed =
     downloadTasks.reduce((total, task) =>
       total + (["downloading", "cancelling", "resuming"].includes(task.state) ? task.speedBps : 0), 0,
     ) +
     torrentTasks.reduce((total, task) =>
       total + (["metadata", "downloading", "cancelling", "resuming", "seeding"].includes(task.state) ? task.speedBps : 0), 0,
     );
-  const ethifyUploadSpeed = torrentTasks.reduce((total, task) =>
+  const splixoUploadSpeed = torrentTasks.reduce((total, task) =>
     total + (["metadata", "downloading", "cancelling", "resuming", "seeding"].includes(task.state) ? task.uploadSpeedBps : 0), 0,
   );
   const torrentDownloadSpeed = torrentTasks.reduce((total, task) => total + task.speedBps, 0);
@@ -1285,7 +1285,7 @@ function App() {
       if (rememberDownloadDirectory) {
         try {
           window.localStorage.setItem(
-            `ethify.download-directory.${downloadDialog.category.toLowerCase()}`,
+            `splixo.download-directory.${downloadDialog.category.toLowerCase()}`,
             downloadDialog.outputDirectory,
           );
         } catch {
@@ -2188,7 +2188,7 @@ function App() {
   useEffect(() => {
     const runtime = window.runtime;
     if (!runtime?.EventsOn) return;
-    const unbind = runtime.EventsOn("ethify:tray-action", (action) => {
+    const unbind = runtime.EventsOn("splixo:tray-action", (action) => {
       if (action === "pause-all") {
         for (const task of downloadTasks) {
           if (["downloading", "cancelling"].includes(task.state)) void cancelDownload(task.id);
@@ -3078,7 +3078,7 @@ function App() {
       <div className="system-panel">
       <section className="page-heading" id="system-wide-heading">
         <div>
-          <p className="eyebrow">ETHIFI · LOCAL MULTI-WAN</p>
+          <p className="eyebrow">SPLIXO · LOCAL MULTI-WAN</p>
           <h1>System-wide router</h1>
           <p className="subheading">Routes independent IPv4 connections over your active internet adapters.</p>
         </div>
@@ -3490,7 +3490,7 @@ function App() {
 
       <section className="page-heading tab-downloads-heading">
         <div>
-          <p className="eyebrow">ETHIFI · MULTI-ADAPTER TRANSFERS</p>
+          <p className="eyebrow">SPLIXO · MULTI-ADAPTER TRANSFERS</p>
           <h1>Downloads</h1>
           <p className="subheading">Queue direct HTTP(S) downloads on one adapter, or select two or more to combine links.</p>
         </div>
@@ -3504,7 +3504,7 @@ function App() {
 
       <section className="page-heading tab-torrents-heading">
         <div>
-          <p className="eyebrow">ETHIFI · PEER-TO-PEER</p>
+          <p className="eyebrow">SPLIXO · PEER-TO-PEER</p>
           <h1>Torrents</h1>
           <p className="subheading">Use one or more selected adapters; multiple adapters distribute separate peer connections.</p>
         </div>
@@ -3649,13 +3649,13 @@ function App() {
             ))}
           </div>
           <div className="total-speed">
-            <span className="eyebrow">ETHIFI-MANAGED TRANSFER SPEED</span>
+            <span className="eyebrow">SPLIXO-MANAGED TRANSFER SPEED</span>
             <strong>{speed(totalSpeed)}</strong>
             <span className="speedup-pill">Ranged downloads and proxy traffic only</span>
           </div>
         </div>
         <div className="chart-wrap">
-          <div className="chart-heading"><span>ETHIFI-MANAGED ADAPTER TRAFFIC</span><span>{localProxy.running ? "PROXY + DOWNLOAD" : download?.state.toUpperCase() ?? "IDLE"}</span></div>
+          <div className="chart-heading"><span>SPLIXO-MANAGED ADAPTER TRAFFIC</span><span>{localProxy.running ? "PROXY + DOWNLOAD" : download?.state.toUpperCase() ?? "IDLE"}</span></div>
           <div className="chart live-chart">
             {links.map((link) => {
               const networkSpeed = adapterSpeed(link.interfaceIndex);
@@ -4024,7 +4024,7 @@ function App() {
         <span>{activeDownloadCount + activeTorrentCount} active transfers</span>
         <span>DHT {desktopStatus.dhtNodes > 0 ? `${desktopStatus.dhtNodes} nodes` : "waiting"}</span>
         <span>Limits per adapter</span>
-        <span>Splixo: ↓ {meterSpeed(ethifyDownloadSpeed)} | ↑ {meterSpeed(ethifyUploadSpeed)}</span>
+        <span>Splixo: ↓ {meterSpeed(splixoDownloadSpeed)} | ↑ {meterSpeed(splixoUploadSpeed)}</span>
         <span className="status-disk">Free {fileSize(desktopStatus.freeBytes)}</span>
       </footer>
     </main>

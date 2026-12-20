@@ -38,7 +38,7 @@ Splixo operates on network traffic and does not modify game state:
 > 1. **Proprietary Anti-Cheat Autonomy**: Anti-cheat systems use automated behavioral heuristics and telemetry. The developers of Splixo **CANNOT guarantee** that a third-party anti-cheat will not flag network proxies or virtual network adapters.
 > 2. **Terms of Service (ToS) Discretion**: Game publishers retain the unilateral legal right to terminate, suspend, or restrict accounts for any reason, including the use of third-party network routing software.
 > 3. **EXPRESS WAIVER OF LIABILITY**:  
->    **UNDER NO LEGAL THEORY (WHETHER IN CONTRACT, TORT, NEGLIGENCE, OR OTHERWISE) SHALL THE AUTHORS, REPOSITORY OWNERS, MAINTAINERS, OR CONTRIBUTORS OF ETHIFY BE LIABLE FOR ANY:**
+>    **UNDER NO LEGAL THEORY (WHETHER IN CONTRACT, TORT, NEGLIGENCE, OR OTHERWISE) SHALL THE AUTHORS, REPOSITORY OWNERS, MAINTAINERS, OR CONTRIBUTORS OF SPLIXO BE LIABLE FOR ANY:**
 >    - ⛔ **Permanent or Temporary Account Bans / Suspensions**
 >    - 💻 **Hardware ID (HWID) Bans or System Blacklisting**
 >    - 🎖️ **Loss of Competitive Ranks, Match History, or Leaderboard Standing**

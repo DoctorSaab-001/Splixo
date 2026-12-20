@@ -74,22 +74,22 @@ jobs:
           - runner: windows-latest
             os: windows
             arch: amd64
-            target: bin/ethify-client.exe
+            target: bin/splixo-client.exe
             cgo: "0"
           - runner: ubuntu-latest
             os: linux
             arch: amd64
-            target: bin/ethify-client-linux-amd64
+            target: bin/splixo-client-linux-amd64
             cgo: "1"
           - runner: macos-latest
             os: darwin
             arch: arm64
-            target: bin/ethify-client-darwin-arm64
+            target: bin/splixo-client-darwin-arm64
             cgo: "1"
           - runner: macos-15-intel
             os: darwin
             arch: amd64
-            target: bin/ethify-client-darwin-amd64
+            target: bin/splixo-client-darwin-amd64
             cgo: "1"
     steps:
       - name: 📥 Checkout code
@@ -121,7 +121,7 @@ jobs:
           if [ "$GOOS" = "windows" ]; then
             ldflags="$ldflags -H=windowsgui"
           fi
-          go build -ldflags="$ldflags" -o '${{ matrix.target }}' ./cmd/ethify-client
+          go build -ldflags="$ldflags" -o '${{ matrix.target }}' ./cmd/splixo-client
 
       - name: 🔨 Build GTK native UI
         if: matrix.os == 'linux'

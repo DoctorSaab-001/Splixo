@@ -11,13 +11,13 @@ import (
 
 func resumeStateDirectory(outputDir string) string {
 	if filepath.Clean(outputDir) != filepath.Clean(defaultDownloadDirectory()) {
-		return filepath.Join(outputDir, ".ethifi-resume")
+		return filepath.Join(outputDir, ".splixo-resume")
 	}
 	configDir, err := os.UserConfigDir()
 	if err != nil {
-		return filepath.Join(outputDir, ".ethifi-resume")
+		return filepath.Join(outputDir, ".splixo-resume")
 	}
-	return filepath.Join(configDir, "Ethifi", "resume")
+	return filepath.Join(configDir, "Splixo", "resume")
 }
 
 func writeResumeState(path string, value any) error {

@@ -12,8 +12,8 @@ import (
 	"time"
 )
 
-const browserNativeHostName = "com.ethify.native_host"
-const browserNativeHostExecutableName = "EthifyNativeHost.exe"
+const browserNativeHostName = "com.splixo.native_host"
+const browserNativeHostExecutableName = "SplixoNativeHost.exe"
 const braveExtensionID = "pafggbgldfgopipjlhmcfjohmdbkflpg"
 const alternateBraveExtensionID = "palggbgldfgopipjlhmcfjohmdbklipg"
 

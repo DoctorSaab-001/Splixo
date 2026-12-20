@@ -41,8 +41,8 @@ func TestSystemProxyRestoresOriginalSettingsAfterRestart(t *testing.T) {
 	if err := manager.Enable(); err != nil {
 		t.Fatalf("enable system proxy: %v", err)
 	}
-	if !isEthifiSystemProxy(backend.settings) {
-		t.Fatalf("proxy settings = %+v, want Ethifi endpoint", backend.settings)
+	if !isSplixoSystemProxy(backend.settings) {
+		t.Fatalf("proxy settings = %+v, want Splixo endpoint", backend.settings)
 	}
 	if !manager.Snapshot().Managed {
 		t.Fatal("enabled system proxy should have a restoration backup")

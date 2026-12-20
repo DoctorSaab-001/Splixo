@@ -26,7 +26,7 @@ func browserNativeHostManifestPath() (string, error) {
 			return "", fmt.Errorf("locate per-user configuration directory: %w", err)
 		}
 	}
-	return filepath.Join(configDir, "Ethify", "Native Messaging", browserNativeHostName+".json"), nil
+	return filepath.Join(configDir, "Splixo", "Native Messaging", browserNativeHostName+".json"), nil
 }
 
 func registerBrowserNativeHost(extensionID string) error {

@@ -426,7 +426,7 @@ func TestFailedDownloadMarksExpiredAddressForRefresh(t *testing.T) {
 }
 
 func TestDownloadRangeFallsBackToAnotherAdapter(t *testing.T) {
-	payload := []byte("ethifi-range-fallback-payload")
+	payload := []byte("splixo-range-fallback-payload")
 	failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "adapter unavailable", http.StatusServiceUnavailable)
 	}))
@@ -444,7 +444,7 @@ func TestDownloadRangeFallsBackToAnotherAdapter(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	file, err := os.CreateTemp(t.TempDir(), "ethifi-fallback-*.part")
+	file, err := os.CreateTemp(t.TempDir(), "splixo-fallback-*.part")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -492,7 +492,7 @@ func TestDownloadRangeFallsBackToAnotherAdapter(t *testing.T) {
 }
 
 func TestDownloadRangeRetriesTransientConnectionFailure(t *testing.T) {
-	payload := []byte("ethifi-range-retry-payload")
+	payload := []byte("splixo-range-retry-payload")
 	var requests atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if requests.Add(1) == 1 {
@@ -514,7 +514,7 @@ func TestDownloadRangeRetriesTransientConnectionFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	file, err := os.CreateTemp(t.TempDir(), "ethifi-retry-*.part")
+	file, err := os.CreateTemp(t.TempDir(), "splixo-retry-*.part")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1018,7 +1018,7 @@ func TestDownloadManagerRecoversWhenRangeGets416MidTransfer(t *testing.T) {
 }
 
 func TestDownloadManagerCombinesBoundInterfaces(t *testing.T) {
-	payload := bytes.Repeat([]byte("ethifi-range-data-"), 16384)
+	payload := bytes.Repeat([]byte("splixo-range-data-"), 16384)
 	loopbackIndex := testLoopbackInterfaceIndex(t)
 	var seen sync.Map
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

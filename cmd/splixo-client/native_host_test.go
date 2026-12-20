@@ -42,12 +42,12 @@ func TestValidNativeHostExtensionID(t *testing.T) {
 	}
 }
 
-func TestEthifyServiceReadyRequiresBrowserIntegrationAPI(t *testing.T) {
+func TestSplixoServiceReadyRequiresBrowserIntegrationAPI(t *testing.T) {
 	client := &http.Client{}
 	legacy := httptest.NewServer(http.NotFoundHandler())
 	defer legacy.Close()
-	if ethifyServiceReady(client, legacy.URL, "abcdefghijklmnopabcdefghijklmnop") {
-		t.Fatal("legacy Ethify server was treated as browser-integration capable")
+	if splixoServiceReady(client, legacy.URL, "abcdefghijklmnopabcdefghijklmnop") {
+		t.Fatal("legacy Splixo server was treated as browser-integration capable")
 	}
 
 	current := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -59,15 +59,15 @@ func TestEthifyServiceReadyRequiresBrowserIntegrationAPI(t *testing.T) {
 		_, _ = w.Write([]byte(`{"supported":true,"registered":true,"extensionId":"abcdefghijklmnopabcdefghijklmnop"}`))
 	}))
 	defer current.Close()
-	if !ethifyServiceReady(client, current.URL, "abcdefghijklmnopabcdefghijklmnop") {
-		t.Fatal("current Ethify server was not recognized")
+	if !splixoServiceReady(client, current.URL, "abcdefghijklmnopabcdefghijklmnop") {
+		t.Fatal("current Splixo server was not recognized")
 	}
-	if ethifyServiceReady(client, current.URL, "ponmlkjihgfedcbaponmlkjihgfedcba") {
-		t.Fatal("Ethify server registered to a different extension ID was accepted")
+	if splixoServiceReady(client, current.URL, "ponmlkjihgfedcbaponmlkjihgfedcba") {
+		t.Fatal("Splixo server registered to a different extension ID was accepted")
 	}
 }
 
-func TestEthifyServiceReadyAcceptsOneOfRegisteredExtensionIDs(t *testing.T) {
+func TestSplixoServiceReadyAcceptsOneOfRegisteredExtensionIDs(t *testing.T) {
 	const alternateID = "palggbgldfgopipjlhmcfjohmdbklipg"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/browser-integration" {
@@ -78,34 +78,34 @@ func TestEthifyServiceReadyAcceptsOneOfRegisteredExtensionIDs(t *testing.T) {
 		_, _ = w.Write([]byte(`{"supported":true,"registered":true,"extensionIds":["pafggbgldfgopipjlhmcfjohmdbkflpg","palggbgldfgopipjlhmcfjohmdbklipg"]}`))
 	}))
 	defer server.Close()
-	if !ethifyServiceReady(server.Client(), server.URL, alternateID) {
+	if !splixoServiceReady(server.Client(), server.URL, alternateID) {
 		t.Fatal("registered alternate extension ID was rejected")
 	}
 }
 
-func TestEthifyServiceAddressPersistsAndRejectsNonLoopback(t *testing.T) {
+func TestSplixoServiceAddressPersistsAndRejectsNonLoopback(t *testing.T) {
 	configDir := filepath.Join(t.TempDir(), "config")
 	t.Setenv("LOCALAPPDATA", configDir)
 	const address = "127.0.0.1:49331"
-	if err := writeEthifyServiceAddress(address); err != nil {
+	if err := writeSplixoServiceAddress(address); err != nil {
 		t.Fatalf("write service address: %v", err)
 	}
-	got, err := readEthifyServiceAddress()
+	got, err := readSplixoServiceAddress()
 	if err != nil || got != address {
 		t.Fatalf("read service address = %q, %v; want %q", got, err, address)
 	}
-	if err := writeEthifyServiceAddress("0.0.0.0:49331"); err == nil {
+	if err := writeSplixoServiceAddress("0.0.0.0:49331"); err == nil {
 		t.Fatal("non-loopback service address was accepted")
 	}
-	if err := writeEthifyServiceAddress("127.0.0.1:0"); err == nil {
+	if err := writeSplixoServiceAddress("127.0.0.1:0"); err == nil {
 		t.Fatal("unspecified service port was accepted")
 	}
-	if _, err := os.Stat(filepath.Join(configDir, "Ethify", "active-dashboard-address")); err != nil {
+	if _, err := os.Stat(filepath.Join(configDir, "Splixo", "active-dashboard-address")); err != nil {
 		t.Fatalf("service address file missing: %v", err)
 	}
 }
 
-func TestFindExistingEthifyDashboardDiscoversSavedDynamicPort(t *testing.T) {
+func TestFindExistingSplixoDashboardDiscoversSavedDynamicPort(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/status":
@@ -118,13 +118,13 @@ func TestFindExistingEthifyDashboardDiscoversSavedDynamicPort(t *testing.T) {
 	}))
 	defer server.Close()
 	address := server.Listener.Addr().String()
-	got := findExistingEthifyDashboardAt(server.Client(), []string{address})
+	got := findExistingSplixoDashboardAt(server.Client(), []string{address})
 	if got != server.URL {
 		t.Fatalf("dashboard discovery = %q, want %q", got, server.URL)
 	}
 }
 
-func TestFindEthifyServicePrefersElevatedDashboard(t *testing.T) {
+func TestFindSplixoServicePrefersElevatedDashboard(t *testing.T) {
 	const extensionID = "pafggbgldfgopipjlhmcfjohmdbkflpg"
 	newServer := func(elevated bool) *httptest.Server {
 		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -143,7 +143,7 @@ func TestFindEthifyServicePrefersElevatedDashboard(t *testing.T) {
 	elevated := newServer(true)
 	defer elevated.Close()
 
-	got := findEthifyServiceAt(&http.Client{}, extensionID, []string{
+	got := findSplixoServiceAt(&http.Client{}, extensionID, []string{
 		regular.Listener.Addr().String(),
 		elevated.Listener.Addr().String(),
 	})
@@ -152,7 +152,7 @@ func TestFindEthifyServicePrefersElevatedDashboard(t *testing.T) {
 	}
 }
 
-func TestStopStaleEthifyServicesShutsDownOnlyNonElevatedMatchingService(t *testing.T) {
+func TestStopStaleSplixoServicesShutsDownOnlyNonElevatedMatchingService(t *testing.T) {
 	const extensionID = "pafggbgldfgopipjlhmcfjohmdbkflpg"
 	var shutdown atomic.Bool
 	stale := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -170,7 +170,7 @@ func TestStopStaleEthifyServicesShutsDownOnlyNonElevatedMatchingService(t *testi
 	}))
 	defer stale.Close()
 
-	stopStaleEthifyServicesAt(&http.Client{}, "http://127.0.0.1:1", extensionID, []string{
+	stopStaleSplixoServicesAt(&http.Client{}, "http://127.0.0.1:1", extensionID, []string{
 		stale.Listener.Addr().String(),
 	})
 	if !shutdown.Load() {

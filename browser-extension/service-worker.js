@@ -108,11 +108,11 @@ async function allowURLInSessionDNR(rawURL) {
 
 async function updateSplixoDNRRules() {
   let ready = false;
-  let ethifyURL = "";
+  let splixoURL = "";
   try {
-    const stored = await chrome.storage.local.get({ ethifyURL: "" });
-    ethifyURL = typeof stored.ethifyURL === "string" ? stored.ethifyURL : "";
-    if (ethifyURL) ready = await ethifyIsReady(ethifyURL);
+    const stored = await chrome.storage.local.get({ splixoURL: "" });
+    splixoURL = typeof stored.splixoURL === "string" ? stored.splixoURL : "";
+    if (splixoURL) ready = await splixoIsReady(splixoURL);
   } catch {}
 
   const removeRuleIds = ready ? [] : [DNR_RULE_ID];
@@ -227,8 +227,8 @@ async function captureEnabledFor(value, hasKnownFilename = true) {
   return allowed.includes(extension);
 }
 
-async function ethifyIsReady(ethifyURL) {
-  const response = await fetch(`${ethifyURL}/api/browser-integration`);
+async function splixoIsReady(splixoURL) {
+  const response = await fetch(`${splixoURL}/api/browser-integration`);
   if (!response.ok) return false;
   const status = await response.json();
   const allowedExtensionIDs = Array.isArray(status.extensionIds)
@@ -239,10 +239,10 @@ async function ethifyIsReady(ethifyURL) {
     allowedExtensionIDs.includes(chrome.runtime.id);
 }
 
-async function ensureEthify() {
+async function ensureSplixo() {
   let hostResult;
   try {
-    hostResult = await chrome.runtime.sendNativeMessage("com.ethify.native_host", {
+    hostResult = await chrome.runtime.sendNativeMessage("com.splixo.native_host", {
       action: "ensure-running",
       extensionId: chrome.runtime.id,
     });
@@ -253,16 +253,16 @@ async function ensureEthify() {
   if (!hostResult?.ok) {
     throw new Error(hostResult?.error || "Could not start Splixo");
   }
-  const ethifyURL = hostResult.url;
-  if (typeof ethifyURL !== "string" || !/^http:\/\/127\.0\.0\.1:\d+$/.test(ethifyURL)) {
+  const splixoURL = hostResult.url;
+  if (typeof splixoURL !== "string" || !/^http:\/\/127\.0\.0\.1:\d+$/.test(splixoURL)) {
     throw new Error("Splixo Native Messaging host returned an invalid service URL");
   }
-  await chrome.storage.local.set({ ethifyURL });
+  await chrome.storage.local.set({ splixoURL });
   for (let attempt = 0; attempt < 30; attempt++) {
     try {
-      if (await ethifyIsReady(ethifyURL)) {
+      if (await splixoIsReady(splixoURL)) {
         await updateSplixoDNRRules();
-        return ethifyURL;
+        return splixoURL;
       }
     } catch {
       // The service may still be starting.
@@ -310,7 +310,7 @@ async function captureDownload(item, allowPending = false) {
   try {
     const [latest] = await chrome.downloads.search({ id: item.id });
     const current = latest || item;
-    const result = await forwardToEthify(
+    const result = await forwardToSplixo(
       current.finalUrl || current.url || item.url,
       current.referrer || item.referrer,
       current,
@@ -321,7 +321,7 @@ async function captureDownload(item, allowPending = false) {
   }
 }
 
-async function forwardToEthify(url, referer = "", browserItem, requestedFilename = "") {
+async function forwardToSplixo(url, referer = "", browserItem, requestedFilename = "") {
   let acceptedDownloadID = "";
   let browserWasCanceled = false;
   try {
@@ -337,8 +337,8 @@ async function forwardToEthify(url, referer = "", browserItem, requestedFilename
     if (!isMagnet && (isSiteExcluded(url, excludedSites) || isSiteExcluded(referer, excludedSites))) {
       return { accepted: false, duplicate: false };
     }
-    const ethifyURL = await ensureEthify();
-    const networksResponse = await fetch(`${ethifyURL}/api/download-networks`);
+    const splixoURL = await ensureSplixo();
+    const networksResponse = await fetch(`${splixoURL}/api/download-networks`);
     if (!networksResponse.ok) throw new Error("Splixo could not read active adapters");
     const networks = await networksResponse.json();
     const interfaceIndices = networks.map((network) => network.interfaceIndex);
@@ -351,7 +351,7 @@ async function forwardToEthify(url, referer = "", browserItem, requestedFilename
     const size = Number.isFinite(browserItem?.totalBytes) && browserItem.totalBytes > 0
       ? Math.floor(browserItem.totalBytes)
       : 0;
-    const response = await fetch(`${ethifyURL}/api/${isTorrent ? "torrents" : "downloads"}`, {
+    const response = await fetch(`${splixoURL}/api/${isTorrent ? "torrents" : "downloads"}`, {
       method: "POST",
       headers: { "Content-Type": "text/plain" },
       body: JSON.stringify(isTorrent
@@ -361,23 +361,23 @@ async function forwardToEthify(url, referer = "", browserItem, requestedFilename
     let result = await response.json().catch(() => ({}));
     if (!response.ok && response.status === 409 && Array.isArray(result.duplicates)) {
       if (!isTorrent) {
-        const prompt = await postBrowserDuplicatePrompt(ethifyURL, {
+        const prompt = await postBrowserDuplicatePrompt(splixoURL, {
           url,
           filename: filename || browserFilename(url) || "download",
           size,
           headers,
           interfaceIndices,
         });
-        const resolved = await waitForBrowserDuplicatePrompt(ethifyURL, prompt.id);
+        const resolved = await waitForBrowserDuplicatePrompt(splixoURL, prompt.id);
         if (!resolved || resolved.status === "expired" || resolved.status === "cancelled") {
           await setResult("Duplicate prompt was not handled in Splixo; the browser download will continue.");
           return { accepted: false, duplicate: true };
         }
-        const browserWarning = await maybeCancelBrowserAfterResolvedDuplicate(browserItem?.id, resolved, ethifyURL);
+        const browserWarning = await maybeCancelBrowserAfterResolvedDuplicate(browserItem?.id, resolved, splixoURL);
         await setResult(browserDuplicateResolvedMessage(resolved, filename || browserFilename(url) || "download", browserWarning));
         return { accepted: true, duplicate: true };
       }
-      const pendingResponse = await fetch(`${ethifyURL}/api/browser-downloads/pending`, {
+      const pendingResponse = await fetch(`${splixoURL}/api/browser-downloads/pending`, {
         method: "POST",
         headers: { "Content-Type": "text/plain" },
         body: JSON.stringify({
@@ -411,7 +411,7 @@ async function forwardToEthify(url, referer = "", browserItem, requestedFilename
           await chrome.downloads.cancel(browserItem.id);
           browserWasCanceled = true;
         } catch (error) {
-          if (acceptedDownloadID && !isTorrent) await cancelEthifyDownload(acceptedDownloadID, ethifyURL);
+          if (acceptedDownloadID && !isTorrent) await cancelSplixoDownload(acceptedDownloadID, splixoURL);
           throw error;
         }
         try {
@@ -428,7 +428,7 @@ async function forwardToEthify(url, referer = "", browserItem, requestedFilename
         }
       }
     }
-    await reportConnection(ethifyURL);
+    await reportConnection(splixoURL);
     const captured = result.action === "already_completed"
       ? `${result.name || "Download"} is already complete in Splixo.`
       : result.action === "resumed"
@@ -452,8 +452,8 @@ async function forwardToEthify(url, referer = "", browserItem, requestedFilename
 }
 
 
-async function postBrowserDuplicatePrompt(ethifyURL, payload) {
-  const response = await fetch(`${ethifyURL}/api/browser-downloads/prompt`, {
+async function postBrowserDuplicatePrompt(splixoURL, payload) {
+  const response = await fetch(`${splixoURL}/api/browser-downloads/prompt`, {
     method: "POST",
     headers: { "Content-Type": "text/plain" },
     body: JSON.stringify(payload),
@@ -464,12 +464,12 @@ async function postBrowserDuplicatePrompt(ethifyURL, payload) {
   return result;
 }
 
-async function waitForBrowserDuplicatePrompt(ethifyURL, id, timeoutMs = 180000) {
+async function waitForBrowserDuplicatePrompt(splixoURL, id, timeoutMs = 180000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     let response;
     try {
-      response = await fetch(`${ethifyURL}/api/browser-downloads/prompt?id=${encodeURIComponent(id)}`);
+      response = await fetch(`${splixoURL}/api/browser-downloads/prompt?id=${encodeURIComponent(id)}`);
     } catch {
       await new Promise((resolve) => setTimeout(resolve, 1000));
       continue;
@@ -494,7 +494,7 @@ function browserDuplicateResolvedMessage(resolved, fallbackName, browserWarning 
   return `${msg}${browserWarning}`;
 }
 
-async function maybeCancelBrowserAfterResolvedDuplicate(browserDownloadId, resolved, ethifyURL) {
+async function maybeCancelBrowserAfterResolvedDuplicate(browserDownloadId, resolved, splixoURL) {
   if (!Number.isInteger(browserDownloadId)) return "";
   const [browserItem] = await chrome.downloads.search({ id: browserDownloadId });
   if (!browserItem) return "";
@@ -507,7 +507,7 @@ async function maybeCancelBrowserAfterResolvedDuplicate(browserDownloadId, resol
   } catch (error) {
     await recordDiagnostic(error);
     if (resolved && resolved.transferId && (resolved.action === "add" || resolved.action === "overwrite")) {
-      try { await cancelEthifyDownload(resolved.transferId, ethifyURL); } catch {}
+      try { await cancelSplixoDownload(resolved.transferId, splixoURL); } catch {}
     }
     return " Could not stop the browser copy.";
   }
@@ -519,8 +519,8 @@ async function maybeCancelBrowserAfterResolvedDuplicate(browserDownloadId, resol
   }
   return "";
 }
-async function cancelEthifyDownload(id, ethifyURL) {
-  const response = await fetch(`${ethifyURL}/api/downloads/cancel`, {
+async function cancelSplixoDownload(id, splixoURL) {
+  const response = await fetch(`${splixoURL}/api/downloads/cancel`, {
     method: "POST",
     headers: { "Content-Type": "text/plain" },
     body: JSON.stringify({ id }),
@@ -529,13 +529,13 @@ async function cancelEthifyDownload(id, ethifyURL) {
     throw new Error("Could not stop the temporary Splixo download");
   }
   for (let attempt = 0; attempt < 20; attempt++) {
-    const downloadsResponse = await fetch(`${ethifyURL}/api/downloads`);
+    const downloadsResponse = await fetch(`${splixoURL}/api/downloads`);
     if (!downloadsResponse.ok) throw new Error("Could not read Splixo download status");
     const downloads = await downloadsResponse.json();
     const task = downloads.find((download) => download.id === id);
     if (!task || task.state === "completed" || task.state === "cancelled") return;
     if (task.state === "paused" || task.state === "failed") {
-      const discardResponse = await fetch(`${ethifyURL}/api/downloads/discard`, {
+      const discardResponse = await fetch(`${splixoURL}/api/downloads/discard`, {
         method: "POST",
         headers: { "Content-Type": "text/plain" },
         body: JSON.stringify({ id }),
@@ -550,7 +550,7 @@ async function cancelEthifyDownload(id, ethifyURL) {
 
 async function reportConnection() {
   try {
-    const baseURL = await ensureEthify();
+    const baseURL = await ensureSplixo();
     const response = await fetch(`${baseURL}/api/browser-integration/heartbeat`, {
       method: "POST",
       headers: { "Content-Type": "text/plain" },
@@ -567,18 +567,18 @@ async function reportConnection() {
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id || !Number.isInteger(sender.tab?.id)) return;
-  if (message?.type === "ethify-alt-state") {
+  if (message?.type === "splixo-alt-state") {
     if (message.pressed) altPressedTabs.add(sender.tab.id);
     else altPressedTabs.delete(sender.tab.id);
     return;
   }
-  if (message?.type === "ethify-alt-bypass" && typeof message.url === "string") {
+  if (message?.type === "splixo-alt-bypass" && typeof message.url === "string") {
     void allowURLInSessionDNR(message.url).then(() => sendResponse({ ok: true }));
     return true;
   }
-  if (message?.type === "ethify-link-download" &&
+  if (message?.type === "splixo-link-download" &&
       typeof message.url === "string" && typeof message.referer === "string") {
-    forwardToEthify(message.url, message.referer, undefined, message.filename).then(async (result) => {
+    forwardToSplixo(message.url, message.referer, undefined, message.filename).then(async (result) => {
       if (!result.accepted) await allowURLInSessionDNR(message.url);
       sendResponse(result);
     }).catch(async () => {
@@ -587,24 +587,24 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     });
     return true;
   }
-  if (message?.type === "ethify-media-download" && typeof message.url === "string") {
-    void forwardToEthify(message.url, message.referer || "");
-  } else if (message?.type === "ethify-magnet" && typeof message.url === "string") {
-    forwardToEthify(message.url, message.referer || "").then(sendResponse)
+  if (message?.type === "splixo-media-download" && typeof message.url === "string") {
+    void forwardToSplixo(message.url, message.referer || "");
+  } else if (message?.type === "splixo-magnet" && typeof message.url === "string") {
+    forwardToSplixo(message.url, message.referer || "").then(sendResponse)
       .catch(() => sendResponse({ accepted: false, duplicate: false }));
     return true;
   }
 });
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (sender.id !== chrome.runtime.id || message?.type !== "ethify-is-ready") return;
-  chrome.storage.local.get({ ethifyURL: "" }).then(async (stored) => {
-    const url = typeof stored.ethifyURL === "string" ? stored.ethifyURL : "";
+  if (sender.id !== chrome.runtime.id || message?.type !== "splixo-is-ready") return;
+  chrome.storage.local.get({ splixoURL: "" }).then(async (stored) => {
+    const url = typeof stored.splixoURL === "string" ? stored.splixoURL : "";
     if (!url) {
       sendResponse({ ready: false });
       return;
     }
-    const ready = await ethifyIsReady(url).catch(() => false);
+    const ready = await splixoIsReady(url).catch(() => false);
     if (ready) await updateSplixoDNRRules();
     sendResponse({ ready });
   }).catch(() => sendResponse({ ready: false }));
@@ -613,8 +613,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id || typeof message?.url !== "string" ||
-      message.type !== "ethify-handoff") return;
-  forwardToEthify(message.url, "", undefined).then(async (result) => {
+      message.type !== "splixo-handoff") return;
+  forwardToSplixo(message.url, "", undefined).then(async (result) => {
     if (!result.accepted) await allowURLInSessionDNR(message.url);
     chrome.storage.local.set({
       lastHandoffAccepted: result.accepted,
@@ -651,22 +651,22 @@ chrome.downloads.onChanged.addListener((delta) => {
 });
 
 chrome.runtime.onInstalled.addListener(() => {
-  chrome.alarms.create("ethify-browser-status", { periodInMinutes: 0.5 });
+  chrome.alarms.create("splixo-browser-status", { periodInMinutes: 0.5 });
   void reportConnection();
 });
 
 chrome.runtime.onStartup.addListener(() => {
-  chrome.alarms.create("ethify-browser-status", { periodInMinutes: 0.5 });
+  chrome.alarms.create("splixo-browser-status", { periodInMinutes: 0.5 });
   void reportConnection();
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === "ethify-browser-status") {
+  if (alarm.name === "splixo-browser-status") {
     void reportConnection();
   }
 });
 
-chrome.alarms.create("ethify-browser-status", { periodInMinutes: 0.5 });
+chrome.alarms.create("splixo-browser-status", { periodInMinutes: 0.5 });
 void reportConnection();
 
 chrome.tabs.onRemoved.addListener((tabId) => {

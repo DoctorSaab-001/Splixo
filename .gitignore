@@ -1,5 +1,5 @@
 # Binaries and executables
-bin/ethify-client*
+bin/splixo-client*
 *.exe
 *.dll
 *.so
@@ -44,11 +44,11 @@ skills-lock.json
 **/AppData/
 **/LocalAppData/
 **/user_config.json
-**/Ethifi/resume/
-**/Ethifi Downloads/
-**/Ethify/active-dashboard-address
-**/Ethify/Native Messaging/
-**/.ethifi-resume/
+**/Splixo/resume/
+**/Splixo Downloads/
+**/Splixo/active-dashboard-address
+**/Splixo/Native Messaging/
+**/.splixo-resume/
 
 # JavaScript dependencies and generated build output
 **/node_modules/

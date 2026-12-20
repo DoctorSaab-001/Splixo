@@ -13,7 +13,7 @@ import (
 // send it too; GET/HEAD/OPTIONS stay open because they are read-only here.
 // legacyDashboardRequestHeader remains accepted for clients upgraded in place.
 const dashboardRequestHeader = "X-Splixo-Request"
-const legacyDashboardRequestHeader = "X-Ethify-Request"
+const legacyDashboardRequestHeader = "X-Splixo-Legacy-Request"
 
 // isStateChangingMethod reports whether an HTTP method can modify state.
 func isStateChangingMethod(method string) bool {

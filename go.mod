@@ -1,4 +1,4 @@
-module github.com/aa13244296-ux/ethify
+module github.com/aa13244296-ux/splixo
 
 go 1.26.3
 

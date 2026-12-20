@@ -19,8 +19,8 @@ import (
 
 const (
 	nativeHostMaxMessageSize = 1 << 20
-	ethifyDashboardPortFirst = 18889
-	ethifyDashboardPortLast  = 18899
+	splixoDashboardPortFirst = 18889
+	splixoDashboardPortLast  = 18899
 )
 
 func nativeMessagingHostRequested(args []string) bool {
@@ -78,7 +78,7 @@ func runNativeMessagingHost() error {
 			}
 			continue
 		}
-		serviceURL, err := ensureEthifyService(request.ExtensionID)
+		serviceURL, err := ensureSplixoService(request.ExtensionID)
 		if err != nil {
 			if writeErr := writeNativeHostResponse(nativeHostResponse{Error: err.Error()}); writeErr != nil {
 				return writeErr
@@ -108,16 +108,16 @@ func writeNativeHostResponse(response nativeHostResponse) error {
 	return nil
 }
 
-func ensureEthifyService(extensionID string) (string, error) {
+func ensureSplixoService(extensionID string) (string, error) {
 	if !validNativeHostExtensionID(extensionID) {
 		return "", errors.New("invalid browser extension ID")
 	}
 	client := &http.Client{Timeout: 250 * time.Millisecond}
-	if serviceURL := findEthifyService(client, extensionID); serviceURL != "" {
-		stopStaleEthifyServices(client, serviceURL, extensionID)
+	if serviceURL := findSplixoService(client, extensionID); serviceURL != "" {
+		stopStaleSplixoServices(client, serviceURL, extensionID)
 		return serviceURL, nil
 	}
-	address, err := availableEthifyAddress()
+	address, err := availableSplixoAddress()
 	if err != nil {
 		return "", err
 	}
@@ -139,11 +139,11 @@ func ensureEthifyService(extensionID string) (string, error) {
 
 	deadline := time.Now().Add(12 * time.Second)
 	for time.Now().Before(deadline) {
-		if ethifyServiceReady(client, ethifyDashboardURL(address), extensionID) {
-			if err := writeEthifyServiceAddress(address); err != nil {
+		if splixoServiceReady(client, splixoDashboardURL(address), extensionID) {
+			if err := writeSplixoServiceAddress(address); err != nil {
 				return "", err
 			}
-			return ethifyDashboardURL(address), nil
+			return splixoDashboardURL(address), nil
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
@@ -162,14 +162,14 @@ func validNativeHostExtensionID(id string) bool {
 	return true
 }
 
-func stopStaleEthifyServices(client *http.Client, activeURL, extensionID string) {
-	stopStaleEthifyServicesAt(client, activeURL, extensionID, ethifyServiceAddresses())
+func stopStaleSplixoServices(client *http.Client, activeURL, extensionID string) {
+	stopStaleSplixoServicesAt(client, activeURL, extensionID, splixoServiceAddresses())
 }
 
-func stopStaleEthifyServicesAt(client *http.Client, activeURL, extensionID string, addresses []string) {
+func stopStaleSplixoServicesAt(client *http.Client, activeURL, extensionID string, addresses []string) {
 	for _, address := range addresses {
-		serviceURL := ethifyDashboardURL(address)
-		if serviceURL == activeURL || !ethifyServiceReady(client, serviceURL, extensionID) || ethifyServiceElevated(client, serviceURL) {
+		serviceURL := splixoDashboardURL(address)
+		if serviceURL == activeURL || !splixoServiceReady(client, serviceURL, extensionID) || splixoServiceElevated(client, serviceURL) {
 			continue
 		}
 		request, err := http.NewRequest(http.MethodPost, serviceURL+"/api/shutdown", nil)
@@ -190,18 +190,18 @@ func stopStaleEthifyServicesAt(client *http.Client, activeURL, extensionID strin
 	}
 }
 
-func findEthifyService(client *http.Client, extensionID string) string {
-	return findEthifyServiceAt(client, extensionID, ethifyServiceAddresses())
+func findSplixoService(client *http.Client, extensionID string) string {
+	return findSplixoServiceAt(client, extensionID, splixoServiceAddresses())
 }
 
-func findEthifyServiceAt(client *http.Client, extensionID string, addresses []string) string {
+func findSplixoServiceAt(client *http.Client, extensionID string, addresses []string) string {
 	var fallback string
 	for _, address := range addresses {
-		serviceURL := ethifyDashboardURL(address)
-		if !ethifyServiceReady(client, serviceURL, extensionID) {
+		serviceURL := splixoDashboardURL(address)
+		if !splixoServiceReady(client, serviceURL, extensionID) {
 			continue
 		}
-		if ethifyServiceElevated(client, serviceURL) {
+		if splixoServiceElevated(client, serviceURL) {
 			return serviceURL
 		}
 		if fallback == "" {
@@ -211,14 +211,14 @@ func findEthifyServiceAt(client *http.Client, extensionID string, addresses []st
 	return fallback
 }
 
-func findExistingEthifyDashboard(client *http.Client) string {
-	return findExistingEthifyDashboardAt(client, ethifyServiceAddresses())
+func findExistingSplixoDashboard(client *http.Client) string {
+	return findExistingSplixoDashboardAt(client, splixoServiceAddresses())
 }
 
-func findExistingEthifyDashboardAt(client *http.Client, addresses []string) string {
+func findExistingSplixoDashboardAt(client *http.Client, addresses []string) string {
 	var fallback string
 	for _, address := range addresses {
-		serviceURL := ethifyDashboardURL(address)
+		serviceURL := splixoDashboardURL(address)
 		response, err := client.Get(serviceURL + "/api/status")
 		if err != nil {
 			continue
@@ -227,7 +227,7 @@ func findExistingEthifyDashboardAt(client *http.Client, addresses []string) stri
 		if response.StatusCode != http.StatusOK {
 			continue
 		}
-		if ethifyServiceElevated(client, serviceURL) {
+		if splixoServiceElevated(client, serviceURL) {
 			return serviceURL
 		}
 		if fallback == "" {
@@ -237,8 +237,8 @@ func findExistingEthifyDashboardAt(client *http.Client, addresses []string) stri
 	return fallback
 }
 
-func ethifyServiceAddresses() []string {
-	addresses := make([]string, 0, ethifyDashboardPortLast-ethifyDashboardPortFirst+2)
+func splixoServiceAddresses() []string {
+	addresses := make([]string, 0, splixoDashboardPortLast-splixoDashboardPortFirst+2)
 	seen := make(map[string]struct{})
 	add := func(address string) {
 		if _, exists := seen[address]; exists {
@@ -250,16 +250,16 @@ func ethifyServiceAddresses() []string {
 		seen[address] = struct{}{}
 		addresses = append(addresses, address)
 	}
-	if address, err := readEthifyServiceAddress(); err == nil {
+	if address, err := readSplixoServiceAddress(); err == nil {
 		add(address)
 	}
-	for port := ethifyDashboardPortFirst; port <= ethifyDashboardPortLast; port++ {
+	for port := splixoDashboardPortFirst; port <= splixoDashboardPortLast; port++ {
 		add(net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 	}
 	return addresses
 }
 
-func ethifyServiceAddressPath() (string, error) {
+func splixoServiceAddressPath() (string, error) {
 	configDir := os.Getenv("LOCALAPPDATA")
 	if configDir == "" {
 		var err error
@@ -268,11 +268,11 @@ func ethifyServiceAddressPath() (string, error) {
 			return "", fmt.Errorf("locate Splixo service settings: %w", err)
 		}
 	}
-	return filepath.Join(configDir, "Ethify", "active-dashboard-address"), nil
+	return filepath.Join(configDir, "Splixo", "active-dashboard-address"), nil
 }
 
-func readEthifyServiceAddress() (string, error) {
-	path, err := ethifyServiceAddressPath()
+func readSplixoServiceAddress() (string, error) {
+	path, err := splixoServiceAddressPath()
 	if err != nil {
 		return "", err
 	}
@@ -281,17 +281,17 @@ func readEthifyServiceAddress() (string, error) {
 		return "", err
 	}
 	address := strings.TrimSpace(string(content))
-	if !validEthifyServiceAddress(address) {
+	if !validSplixoServiceAddress(address) {
 		return "", errors.New("saved Splixo service address is invalid")
 	}
 	return address, nil
 }
 
-func writeEthifyServiceAddress(address string) error {
-	if !validEthifyServiceAddress(address) {
+func writeSplixoServiceAddress(address string) error {
+	if !validSplixoServiceAddress(address) {
 		return errors.New("the Splixo service address must use a loopback IP and valid port")
 	}
-	path, err := ethifyServiceAddressPath()
+	path, err := splixoServiceAddressPath()
 	if err != nil {
 		return err
 	}
@@ -319,7 +319,7 @@ func writeEthifyServiceAddress(address string) error {
 	return nil
 }
 
-func validEthifyServiceAddress(address string) bool {
+func validSplixoServiceAddress(address string) bool {
 	host, portValue, err := net.SplitHostPort(address)
 	if err != nil {
 		return false
@@ -329,7 +329,7 @@ func validEthifyServiceAddress(address string) bool {
 	return ip != nil && ip.IsLoopback() && err == nil && port > 0 && port <= 65535
 }
 
-func ethifyServiceElevated(client *http.Client, serviceURL string) bool {
+func splixoServiceElevated(client *http.Client, serviceURL string) bool {
 	response, err := client.Get(serviceURL + "/api/local-router")
 	if err != nil {
 		return false
@@ -351,13 +351,13 @@ func ethifyServiceElevated(client *http.Client, serviceURL string) bool {
 	return status.Elevated
 }
 
-func ethifyDashboardURL(address string) string {
+func splixoDashboardURL(address string) string {
 	return "http://" + address
 }
 
-func availableEthifyAddress() (string, error) {
+func availableSplixoAddress() (string, error) {
 	var lastErr error
-	for port := ethifyDashboardPortFirst; port <= ethifyDashboardPortLast; port++ {
+	for port := splixoDashboardPortFirst; port <= splixoDashboardPortLast; port++ {
 		address := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
 		listener, err := net.Listen("tcp4", address)
 		if err != nil {
@@ -380,7 +380,7 @@ func availableEthifyAddress() (string, error) {
 	return address, nil
 }
 
-func ethifyServiceReady(client *http.Client, serviceURL, extensionID string) bool {
+func splixoServiceReady(client *http.Client, serviceURL, extensionID string) bool {
 	response, err := client.Get(serviceURL + "/api/browser-integration")
 	if err != nil {
 		return false
