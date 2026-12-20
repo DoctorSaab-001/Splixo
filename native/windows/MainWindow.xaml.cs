@@ -4,6 +4,8 @@ using System.Globalization;
 using System.IO;
 using System.Net.Http;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
@@ -17,6 +19,7 @@ using Brush = System.Windows.Media.Brush;
 using Brushes = System.Windows.Media.Brushes;
 using Button = System.Windows.Controls.Button;
 using Color = System.Windows.Media.Color;
+using ContextMenu = System.Windows.Controls.ContextMenu;
 using DataGrid = System.Windows.Controls.DataGrid;
 using HorizontalAlignment = System.Windows.HorizontalAlignment;
 using ListBox = System.Windows.Controls.ListBox;
@@ -24,6 +27,7 @@ using MessageBox = System.Windows.MessageBox;
 using Orientation = System.Windows.Controls.Orientation;
 using Point = System.Windows.Point;
 using Polyline = System.Windows.Shapes.Polyline;
+using Polygon = System.Windows.Shapes.Polygon;
 using Line = System.Windows.Shapes.Line;
 using TextBox = System.Windows.Controls.TextBox;
 
@@ -42,12 +46,16 @@ public partial class MainWindow : Window
     private bool _changingProxyControls;
     private bool _exiting;
     private bool _loaded;
-    private bool _extensionInputInitialized;
     private DateTime _errorExpiresAt = DateTime.MinValue;
     private long _currentDownloadRateBps;
     private long _currentUploadRateBps;
     private string _activeFilter = "downloads:all";
+    private string _searchQuery = "";
     private Button? _selectedNavigationButton;
+    private bool _inspectorCollapsedByUser;
+    private bool _forceExpandWhenEmpty;
+    private bool _restoringSelection;
+    private bool _categoriesExpanded = true;
     private Forms.NotifyIcon? _trayIcon;
 
     public ObservableCollection<AdapterViewModel> Adapters { get; } = [];
@@ -92,8 +100,8 @@ public partial class MainWindow : Window
     {
         _loaded = true;
         ApplyWindowIcon();
-        _selectedNavigationButton = AllDownloadsNavButton;
-        AllDownloadsNavButton.Background = (Brush)FindResource("AccentSoftBrush");
+        SetActiveNavigationButton(AllDownloadsNavButton);
+        UpdateInspectorVisibility();
         await LoadRememberedDuplicateChoiceAsync();
         await RefreshAsync();
         _refreshTimer.Start();
@@ -211,10 +219,18 @@ public partial class MainWindow : Window
             var downloads = await downloadsTask;
             var torrents = await torrentsTask;
             var selectedIdentity = (TransferGrid.SelectedItem as TransferViewModel)?.Identity;
-            UpdateAdapters(traffic.Adapters, router.AdapterRateCaps);
-            UpdateTransfers(downloads, torrents);
-            UpdateNavigationCounts();
-            UpdateStatus(downloads, torrents, traffic, await desktopStatusTask);
+            _restoringSelection = true;
+            try
+            {
+                UpdateAdapters(traffic.Adapters, router.AdapterRateCaps);
+                UpdateTransfers(downloads, torrents);
+                UpdateNavigationCounts();
+                UpdateStatus(downloads, torrents, traffic, await desktopStatusTask);
+            }
+            finally
+            {
+                _restoringSelection = false;
+            }
 
             _changingRouter = true;
             RouterToggle.IsChecked = router.Active;
@@ -235,43 +251,9 @@ public partial class MainWindow : Window
             UpdateRouterStatusPills(router.Active);
 
             var browser = await browserTask;
-            ExtensionIdText.Text = string.IsNullOrWhiteSpace(browser.ExtensionID)
-                ? "Extension ID unavailable"
-                : $"Extension ID: {browser.ExtensionID}";
-            ExtensionFolderTextBox.Text = browser.ExtensionPath;
-            if (!_extensionInputInitialized && !string.IsNullOrWhiteSpace(browser.ExtensionID))
-            {
-                ExtensionIdInput.Text = browser.ExtensionID;
-                _extensionInputInitialized = true;
-            }
-            ExtensionStatusText.Text = browser.Connected
-                ? "Extension connected"
-                : browser.Registered
-                    ? "Extension registered"
-                    : "Extension not registered";
-            ExtensionStatusText.Foreground = browser.Connected
-                ? (Brush)FindResource("SuccessBrush")
-                : browser.Registered
-                    ? (Brush)FindResource("MutedBrush")
-                    : (Brush)FindResource("DangerBrush");
-            ExtensionStatusText.ToolTip = browser.Connected
-                ? "Browser extension is connected."
-                : browser.Registered
-                    ? "Browser extension is registered but disconnected."
-                    : browser.Supported
-                        ? "Browser extension is not registered."
-                        : "Browser integration is not supported.";
-            BrowserIntegrationStatusText.Text = browser.Connected
-                ? $"Connected · ID {browser.ExtensionID}"
-                : browser.Registered
-                    ? $"Registered in Brave/Chrome/Edge · waiting for browser heartbeat ({browser.ExtensionID})"
-                    : "Load the unpacked browser-extension folder in brave://extensions, then register its 32-character ID below.";
-            if (!string.IsNullOrWhiteSpace(browser.ExtensionID))
-                ExtensionStatusText.ToolTip = $"{ExtensionStatusText.ToolTip}\nExtension ID: {browser.ExtensionID}";
-            ConnectionText.Text = "Connected to local service";
-            ConnectionDot.Fill = new SolidColorBrush(Color.FromRgb(100, 216, 155));
-            ConnectionStatusBadge.Background = new SolidColorBrush(Color.FromRgb(20, 35, 30));
-            ConnectionStatusBadge.BorderBrush = new SolidColorBrush(Color.FromRgb(36, 71, 58));
+            UpdateBrowserExtensionUi(browser);
+            ServiceStatusDot.Fill = (Brush)FindResource("SuccessBrush");
+            ServiceStatusDot.ToolTip = "Local service active";
 
             var localProxy = await localProxyTask;
             var systemProxy = await systemProxyTask;
@@ -291,7 +273,18 @@ public partial class MainWindow : Window
 
             if (_errorExpiresAt <= DateTime.UtcNow)
                 ErrorText.Visibility = Visibility.Collapsed;
-            RestoreSelection(selectedIdentity);
+            _restoringSelection = true;
+            try
+            {
+                RestoreSelection(selectedIdentity);
+            }
+            finally
+            {
+                _restoringSelection = false;
+            }
+            UpdateInspectorVisibility();
+            if (InspectorPanel.Visibility == Visibility.Visible)
+                RenderInspector();
             await CheckPendingBrowserDuplicateNoticeAsync();
             await CheckPendingBrowserDuplicatePromptAsync();
         }
@@ -299,13 +292,9 @@ public partial class MainWindow : Window
         {
             _changingRouter = false;
             _changingProxyControls = false;
-            ConnectionText.Text = "Local service unavailable";
-            ConnectionDot.Fill = new SolidColorBrush(Color.FromRgb(166, 61, 64));
-            ConnectionText.ToolTip = exception.Message;
-            ExtensionStatusText.Text = "Extension status unavailable";
-            ExtensionStatusText.Foreground = (Brush)FindResource("MutedBrush");
-            ConnectionStatusBadge.Background = new SolidColorBrush(Color.FromRgb(43, 23, 26));
-            ConnectionStatusBadge.BorderBrush = new SolidColorBrush(Color.FromRgb(96, 43, 48));
+            ServiceStatusDot.Fill = (Brush)FindResource("DangerBrush");
+            ServiceStatusDot.ToolTip = exception.Message;
+            ActiveCountText.Text = "Service offline";
         }
         finally
         {
@@ -340,6 +329,15 @@ public partial class MainWindow : Window
             Adapters.Remove(_adapterItems[index]);
             _adapterItems.Remove(index);
         }
+
+        var maxDown = Math.Max(1d, Adapters.Sum(adapter => (double)adapter.DownRateBps));
+        foreach (var adapter in Adapters)
+        {
+            adapter.ThroughputShare = adapter.DownRateBps <= 0
+                ? 0
+                : Math.Clamp(adapter.DownRateBps * 100d / maxDown, 8d, 100d);
+        }
+        BondingNoAdaptersText.Visibility = Adapters.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void UpdateTransfers(IReadOnlyCollection<DownloadSnapshot> downloads, IReadOnlyCollection<TorrentSnapshot> torrents)
@@ -389,11 +387,27 @@ public partial class MainWindow : Window
 
     private void UpdateVisibleTransfers()
     {
+        var previousSelection = _restoringSelection ? null : (TransferGrid.SelectedItem as TransferViewModel)?.Identity;
         VisibleTransfers.Clear();
         foreach (var item in _transferItems.Values
-                     .Where(item => item.Matches(_activeFilter))
+                     .Where(item => item.Matches(_activeFilter) && item.MatchesQuery(_searchQuery))
                      .OrderByDescending(item => item.AddedAt))
             VisibleTransfers.Add(item);
+
+        var hasTransfers = VisibleTransfers.Count > 0;
+        EmptyTransfersCard.Visibility = hasTransfers ? Visibility.Collapsed : Visibility.Visible;
+        if (!hasTransfers)
+        {
+            var hasSearch = !string.IsNullOrWhiteSpace(_searchQuery);
+            EmptyStateTitle.Text = hasSearch ? "No matching transfers" : "No transfers in this view";
+            EmptyStateSubtitle.Text = hasSearch
+                ? $"No transfers match \"{_searchQuery.Trim()}\". Clear the search box or switch views."
+                : "Add a download URL, drop a torrent or magnet link, or start a browser download with the Splixo catcher.";
+        }
+
+        if (!_restoringSelection && previousSelection is not null)
+            RestoreSelection(previousSelection);
+        UpdateInspectorVisibility();
     }
 
     private void UpdateNavigationCounts()
@@ -452,25 +466,26 @@ public partial class MainWindow : Window
         _speedHistory.Enqueue(sample);
         while (_speedHistory.Count > 60)
             _speedHistory.Dequeue();
-        if (InspectorTabs.SelectedIndex == 0
-            || (InspectorTabs.SelectedIndex == 5 && TransferGrid.SelectedItem is TransferViewModel))
+
+        BondingCombinedSpeedText.Text = FormatRate(Math.Max(_currentDownloadRateBps, systemDown));
+
+        if (InspectorPanel.Visibility == Visibility.Visible
+            && (InspectorTabs.SelectedIndex is 0 or 1 or 5))
             RenderInspector();
     }
 
     private void UpdateRouterStatusPills(bool active)
     {
-        var background = new SolidColorBrush(active
-            ? Color.FromRgb(22, 58, 53)
-            : Color.FromRgb(34, 43, 51));
-        var foreground = new SolidColorBrush(active
-            ? Color.FromRgb(100, 216, 155)
-            : Color.FromRgb(147, 160, 168));
-        RouterStatusPillText.Text = active ? "ON" : "OFF";
-        RouterStatusPill.Background = background;
-        RouterStatusPillText.Foreground = foreground;
-        MenuRouterStatusPillText.Text = active ? "Router ON" : "Router OFF";
-        MenuRouterStatusPill.Background = background;
-        MenuRouterStatusPillText.Foreground = foreground;
+        RouterStatusPillText.Text = active ? $"ACTIVE • {FormatRate(_currentDownloadRateBps)}" : "OFF";
+        RouterStatusPill.Background = new SolidColorBrush(active
+            ? Color.FromRgb(14, 52, 64)
+            : Color.FromRgb(18, 36, 52));
+        RouterStatusPill.BorderBrush = new SolidColorBrush(active
+            ? Color.FromRgb(0, 198, 229)
+            : Color.FromRgb(34, 68, 97));
+        RouterStatusPillText.Foreground = new SolidColorBrush(active
+            ? Color.FromRgb(98, 238, 255)
+            : Color.FromRgb(143, 167, 189));
     }
 
     private void RestoreSelection(string? identity)
@@ -1097,32 +1112,147 @@ public partial class MainWindow : Window
         await RunActionAsync(() => _api.PostAsync(path, new { id = transfer.Id, action = "open-folder" }));
     }
 
-    private void CopyExtensionFolder_Click(object sender, RoutedEventArgs e)
+    private void UpdateBrowserExtensionUi(BrowserIntegration browser)
     {
-        var folder = ExtensionFolderTextBox.Text.Trim();
-        if (string.IsNullOrWhiteSpace(folder))
+        var (resolvedFolder, resolvedId) = ResolveExtensionInfo(browser.ExtensionPath, browser.ExtensionID);
+
+        if (browser.Connected)
         {
-            ShowError("The browser extension folder path is not available yet.");
-            return;
+            BrowserExtensionBadge.Background = (Brush)FindResource("StatusPillGreenBgBrush");
+            BrowserExtensionBadge.BorderBrush = (Brush)FindResource("StatusPillGreenBorderBrush");
+            BrowserExtensionBadgeDot.Fill = (Brush)FindResource("SuccessBrush");
+            BrowserExtensionBadgeText.Foreground = new SolidColorBrush(Color.FromRgb(156, 232, 192));
+            BrowserExtensionBadgeText.Text = "Connected";
+            BrowserIntegrationStatusText.Text = $"Connected · Native Messaging active for extension ID {resolvedId}.";
         }
-        System.Windows.Clipboard.SetText(folder);
-        BrowserIntegrationStatusText.Text = "Copied extension folder path. Load it unpacked in brave://extensions.";
+        else if (browser.Registered)
+        {
+            BrowserExtensionBadge.Background = (Brush)FindResource("StatusPillAmberBgBrush");
+            BrowserExtensionBadge.BorderBrush = (Brush)FindResource("StatusPillAmberBorderBrush");
+            BrowserExtensionBadgeDot.Fill = new SolidColorBrush(Color.FromRgb(245, 196, 105));
+            BrowserExtensionBadgeText.Foreground = new SolidColorBrush(Color.FromRgb(245, 196, 105));
+            BrowserExtensionBadgeText.Text = "Registered";
+            BrowserIntegrationStatusText.Text = $"Native Messaging registered for ID {resolvedId}. Waiting for browser extension heartbeat.";
+        }
+        else
+        {
+            BrowserExtensionBadge.Background = new SolidColorBrush(Color.FromRgb(43, 23, 26));
+            BrowserExtensionBadge.BorderBrush = new SolidColorBrush(Color.FromRgb(96, 43, 48));
+            BrowserExtensionBadgeDot.Fill = (Brush)FindResource("DangerBrush");
+            BrowserExtensionBadgeText.Foreground = (Brush)FindResource("DangerBrush");
+            BrowserExtensionBadgeText.Text = "Not Connected";
+            BrowserIntegrationStatusText.Text = browser.Supported
+                ? "Click Auto-Setup Extension to register Native Messaging for Brave, Chrome, and Edge automatically."
+                : "Browser Native Messaging registration is supported on Windows only.";
+        }
+
+        BrowserExtensionResolvedText.Text = string.IsNullOrWhiteSpace(resolvedFolder)
+            ? $"Extension ID: {resolvedId}"
+            : $"{resolvedFolder}  •  ID: {resolvedId}";
     }
 
-    private async void RegisterExtension_Click(object sender, RoutedEventArgs e)
+    private static (string Folder, string ExtensionId) ResolveExtensionInfo(string? apiPath, string? apiId)
     {
-        var extensionId = ExtensionIdInput.Text.Trim().ToLowerInvariant();
-        if (string.IsNullOrWhiteSpace(extensionId))
+        const string fallbackId = "pafggbgldfgopipjlhmcfjohmdbkflpg";
+        var candidates = new List<string>();
+        var baseDir = AppContext.BaseDirectory;
+        candidates.Add(Path.Combine(baseDir, "browser-extension"));
+        var dir = new DirectoryInfo(baseDir);
+        for (var i = 0; i < 6 && dir is not null; i++, dir = dir.Parent)
+            candidates.Add(Path.Combine(dir.FullName, "browser-extension"));
+        if (!string.IsNullOrWhiteSpace(apiPath))
+            candidates.Add(apiPath);
+
+        var folder = candidates.FirstOrDefault(path => Directory.Exists(path) && File.Exists(Path.Combine(path, "manifest.json")))
+                     ?? (string.IsNullOrWhiteSpace(apiPath) ? "" : apiPath);
+
+        var extensionId = !string.IsNullOrWhiteSpace(apiId) ? apiId.Trim().ToLowerInvariant() : "";
+        if (!string.IsNullOrWhiteSpace(folder))
         {
-            ShowError("Enter the 32-character extension ID from Brave or Chrome.");
-            return;
+            var manifestPath = Path.Combine(folder, "manifest.json");
+            if (File.Exists(manifestPath))
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(File.ReadAllText(manifestPath));
+                    if (doc.RootElement.TryGetProperty("key", out var keyProp)
+                        && keyProp.GetString() is string keyB64
+                        && !string.IsNullOrWhiteSpace(keyB64))
+                    {
+                        var hash = SHA256.HashData(Convert.FromBase64String(keyB64));
+                        var sb = new StringBuilder(32);
+                        for (var i = 0; i < 16; i++)
+                        {
+                            sb.Append((char)('a' + (hash[i] >> 4)));
+                            sb.Append((char)('a' + (hash[i] & 0x0F)));
+                        }
+                        extensionId = sb.ToString();
+                    }
+                }
+                catch
+                {
+                    // Fall back to API ID or built-in ID if manifest cannot be parsed.
+                }
+            }
         }
-        await RunActionAsync(async () =>
+
+        if (string.IsNullOrWhiteSpace(extensionId) || extensionId.Length != 32)
+            extensionId = fallbackId;
+
+        return (folder, extensionId);
+    }
+
+    private async void AutoSetupExtension_Click(object sender, RoutedEventArgs e)
+    {
+        AutoSetupExtensionButton.IsEnabled = false;
+        try
         {
+            var current = await _api.GetAsync<BrowserIntegration>("api/browser-integration");
+            var (folder, extensionId) = ResolveExtensionInfo(current.ExtensionPath, current.ExtensionID);
+
+            if (!string.IsNullOrWhiteSpace(folder) && Directory.Exists(folder))
+            {
+                var localTarget = Path.Combine(AppContext.BaseDirectory, "browser-extension");
+                if (!string.Equals(Path.GetFullPath(folder).TrimEnd('\\'), Path.GetFullPath(localTarget).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+                {
+                    try
+                    {
+                        Directory.CreateDirectory(localTarget);
+                        foreach (var file in Directory.GetFiles(folder))
+                            File.Copy(file, Path.Combine(localTarget, Path.GetFileName(file)), overwrite: true);
+                    }
+                    catch
+                    {
+                        // Ignore copy failure if running from a read-only location.
+                    }
+                }
+            }
+
             var result = await _api.PostAsync<BrowserIntegration>("api/browser-integration", new { extensionId });
-            ExtensionIdInput.Text = result.ExtensionID;
-            _extensionInputInitialized = true;
-        });
+            UpdateBrowserExtensionUi(result);
+
+            if (!result.Connected)
+            {
+                for (var attempt = 0; attempt < 4; attempt++)
+                {
+                    await Task.Delay(500);
+                    var updated = await _api.GetAsync<BrowserIntegration>("api/browser-integration");
+                    UpdateBrowserExtensionUi(updated);
+                    if (updated.Connected)
+                        break;
+                }
+            }
+
+            await RefreshAsync();
+        }
+        catch (Exception exception)
+        {
+            ShowError(exception.Message);
+        }
+        finally
+        {
+            AutoSetupExtensionButton.IsEnabled = true;
+        }
     }
 
     private async void AllowFirewall_Click(object sender, RoutedEventArgs e)
@@ -1164,20 +1294,25 @@ public partial class MainWindow : Window
         await RunActionAsync(() => _api.PostAsync("api/launch-proxy", body));
     }
 
+    private void SetActiveNavigationButton(Button button)
+    {
+        if (_selectedNavigationButton is not null)
+            _selectedNavigationButton.Uid = string.Empty;
+        _selectedNavigationButton = button;
+        button.Uid = "Active";
+    }
+
     private void Navigation_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not FrameworkElement { Tag: string filter }) return;
         if (sender is Button button)
-        {
-            if (_selectedNavigationButton is not null)
-                _selectedNavigationButton.Background = Brushes.Transparent;
-            _selectedNavigationButton = button;
-            button.Background = (Brush)FindResource("AccentSoftBrush");
-        }
+            SetActiveNavigationButton(button);
         _activeFilter = filter;
         ShowTransferWorkspace();
         UpdateVisibleTransfers();
     }
+
+    private void ShowTransfers_Click(object sender, RoutedEventArgs e) => ShowTransferWorkspace();
 
     private void ShowNetwork_Click(object sender, RoutedEventArgs e) => ShowNetworkWorkspace();
 
@@ -1193,9 +1328,93 @@ public partial class MainWindow : Window
         TransferWorkspace.Visibility = Visibility.Visible;
     }
 
+    private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        _searchQuery = TransferSearchBox.Text ?? "";
+        var empty = string.IsNullOrEmpty(_searchQuery);
+        SearchPlaceholderText.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
+        ClearSearchButton.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
+        if (_loaded)
+            UpdateVisibleTransfers();
+    }
+
+    private void ClearSearch_Click(object sender, RoutedEventArgs e)
+    {
+        TransferSearchBox.Clear();
+        TransferSearchBox.Focus();
+    }
+
+    private void OverflowMenu_Click(object sender, RoutedEventArgs e)
+    {
+        if (OverflowMenuButton.ContextMenu is not ContextMenu menu) return;
+        menu.PlacementTarget = OverflowMenuButton;
+        menu.Placement = PlacementMode.Bottom;
+        menu.IsOpen = true;
+    }
+
+    private void ToggleCategories_Click(object sender, RoutedEventArgs e)
+    {
+        _categoriesExpanded = !_categoriesExpanded;
+        CategoriesPanel.Visibility = _categoriesExpanded ? Visibility.Visible : Visibility.Collapsed;
+        CategoriesChevron.Text = _categoriesExpanded ? "\uE70D" : "\uE76C";
+    }
+
+    private void MultiWanCardToggle_MouseLeftButtonUp(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (RouterToggle.IsEnabled)
+        {
+            RouterToggle.IsChecked = !(RouterToggle.IsChecked ?? false);
+            return;
+        }
+        ShowNetworkWorkspace();
+    }
+
     private void TransferGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_loaded) RenderInspector();
+        if (!_loaded || _restoringSelection) return;
+        if (TransferGrid.SelectedItem is not null)
+        {
+            _inspectorCollapsedByUser = false;
+            _forceExpandWhenEmpty = false;
+        }
+        UpdateInspectorVisibility();
+        RenderInspector();
+    }
+
+    private void CollapseInspector_Click(object sender, RoutedEventArgs e)
+    {
+        _inspectorCollapsedByUser = true;
+        _forceExpandWhenEmpty = false;
+        UpdateInspectorVisibility();
+    }
+
+    private void ExpandInspector_Click(object sender, RoutedEventArgs e)
+    {
+        _inspectorCollapsedByUser = false;
+        if (TransferGrid.SelectedItem is null)
+            _forceExpandWhenEmpty = true;
+        UpdateInspectorVisibility();
+        RenderInspector();
+    }
+
+    private void ToggleInspector_Click(object sender, RoutedEventArgs e)
+    {
+        if (InspectorPanel.Visibility == Visibility.Visible)
+            CollapseInspector_Click(sender, e);
+        else
+            ExpandInspector_Click(sender, e);
+    }
+
+    private void UpdateInspectorVisibility()
+    {
+        var selected = TransferGrid.SelectedItem as TransferViewModel;
+        var expanded = (selected is not null && !_inspectorCollapsedByUser)
+                       || (_forceExpandWhenEmpty && !_inspectorCollapsedByUser);
+        InspectorPanel.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
+        InspectorCollapsedStrip.Visibility = expanded ? Visibility.Collapsed : Visibility.Visible;
+        CollapsedInspectorHint.Text = selected is not null
+            ? $"  —  {selected.Name}"
+            : "  —  Select a transfer to inspect";
     }
 
     private void InspectorTabs_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -1208,6 +1427,8 @@ public partial class MainWindow : Window
     {
         var item = TransferGrid.SelectedItem as TransferViewModel;
         SelectedTransferLabel.Text = item?.Name ?? "No transfer selected";
+        if (InspectorPanel.Visibility != Visibility.Visible)
+            return;
         InspectorContent.Content = item is null ? CreateEmptyInspector() : InspectorTabs.SelectedIndex switch
         {
             1 => CreateSegmentsInspector(item),
@@ -1291,37 +1512,38 @@ public partial class MainWindow : Window
     {
         var chart = new Border
         {
-            Background = (Brush)FindResource("CanvasBrush"),
-            BorderBrush = (Brush)FindResource("LineBrush"),
-            BorderThickness = new Thickness(1, 0, 0, 0),
-            Padding = new Thickness(11, 4, 4, 0),
-            Margin = new Thickness(3, 0, 0, 0)
+            Background = new SolidColorBrush(Color.FromRgb(9, 17, 27)),
+            BorderBrush = new SolidColorBrush(Color.FromRgb(26, 43, 62)),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(12, 8, 10, 8),
+            Margin = new Thickness(10, 0, 0, 0)
         };
         var layout = new Grid();
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        var heading = new TextBlock
+
+        var header = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6) };
+        header.Children.Add(new TextBlock
         {
-            Text = "Live Splixo throughput",
+            Text = "Live Splixo Throughput: ",
             Foreground = (Brush)FindResource("MutedBrush"),
-            FontSize = 9,
+            FontSize = 11,
             FontWeight = FontWeights.SemiBold
-        };
-        layout.Children.Add(heading);
-        var rates = new TextBlock
+        });
+        header.Children.Add(new TextBlock
         {
-            Text = $"↓ {FormatRate(_currentDownloadRateBps)}   ↑ {FormatRate(_currentUploadRateBps)}",
-            Foreground = (Brush)FindResource("InkBrush"),
-            FontSize = 10,
-            Margin = new Thickness(0, 3, 0, 2)
-        };
-        Grid.SetRow(rates, 1);
-        layout.Children.Add(rates);
-        var canvas = new Canvas { ClipToBounds = true, Background = Brushes.Transparent };
+            Text = FormatRate(_currentDownloadRateBps),
+            Foreground = new SolidColorBrush(Color.FromRgb(235, 246, 250)),
+            FontSize = 11.5,
+            FontWeight = FontWeights.SemiBold
+        });
+        layout.Children.Add(header);
+
+        var canvas = new Canvas { ClipToBounds = true, Background = Brushes.Transparent, MinHeight = 76 };
         canvas.SizeChanged += (_, _) => DrawSpeedGraph(canvas);
         canvas.Loaded += (_, _) => DrawSpeedGraph(canvas);
-        Grid.SetRow(canvas, 2);
+        Grid.SetRow(canvas, 1);
         layout.Children.Add(canvas);
         chart.Child = layout;
         return chart;
@@ -1341,49 +1563,98 @@ public partial class MainWindow : Window
 
     private UIElement CreateSegmentsInspector(TransferViewModel item)
     {
+        var root = new Grid();
+        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2.4, GridUnitType.Star) });
+        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        var leftPanel = new StackPanel { VerticalAlignment = VerticalAlignment.Top };
+
+        // Visual chunk matrix (4 rows x 24 blocks = 96 tiles)
+        const int rows = 4;
+        const int cols = 24;
+        const int totalTiles = rows * cols;
+        var ratio = item.IsTorrent && item.PiecesTotal > 0
+            ? Math.Clamp(item.PiecesComplete / (double)item.PiecesTotal, 0d, 1d)
+            : Math.Clamp(item.Progress / 100d, 0d, 1d);
+        var filledTiles = item.IsCompleted || ratio >= 0.999
+            ? totalTiles
+            : (int)Math.Round(ratio * totalTiles, MidpointRounding.AwayFromZero);
+
+        var chunkGrid = new UniformGrid { Rows = rows, Columns = cols };
+        var completedTileBrush = new SolidColorBrush(Color.FromRgb(18, 174, 214));
+        var leadingTileBrush = new SolidColorBrush(Color.FromRgb(54, 234, 255));
+        var emptyTileBrush = new SolidColorBrush(Color.FromRgb(22, 38, 54));
+
+        for (var i = 0; i < totalTiles; i++)
+        {
+            var isFilled = i < filledTiles;
+            var isLeading = item.IsActiveTransfer && isFilled && i >= Math.Max(0, filledTiles - 3) && filledTiles < totalTiles;
+            chunkGrid.Children.Add(new Border
+            {
+                Height = 11,
+                Margin = new Thickness(1.5, 2.5, 1.5, 2.5),
+                CornerRadius = new CornerRadius(2),
+                Background = !isFilled
+                    ? emptyTileBrush
+                    : isLeading
+                        ? leadingTileBrush
+                        : completedTileBrush
+            });
+        }
+        leftPanel.Children.Add(chunkGrid);
+
         if (item.IsTorrent)
         {
-            var stack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10) };
-            stack.Children.Add(new TextBlock
+            var info = item.PiecesTotal > 0
+                ? $"{item.PiecesComplete:N0} of {item.PiecesTotal:N0} torrent pieces complete · {item.Peers:N0} connected peers · ↓ {item.RateText} · ↑ {item.UploadRateText}"
+                : $"{item.Peers:N0} connected peers · ↓ {item.RateText} · ↑ {item.UploadRateText}";
+            leftPanel.Children.Add(new TextBlock
             {
-                Text = item.PiecesTotal > 0
-                    ? $"{item.PiecesComplete:N0} of {item.PiecesTotal:N0} torrent pieces complete"
-                    : "Torrent piece details are not available yet.",
-                FontSize = 13,
-                FontWeight = FontWeights.SemiBold
-            });
-            stack.Children.Add(new TextBlock
-            {
-                Text = $"{item.Peers:N0} connected peers · {item.RateText} download · {item.UploadRateText} upload",
+                Text = info,
                 Foreground = (Brush)FindResource("MutedBrush"),
-                Margin = new Thickness(0, 5, 0, 0)
+                FontSize = 11,
+                Margin = new Thickness(2, 8, 0, 0)
             });
-            return stack;
         }
-        var rows = item.Networks.Select(network => new
+        else if (item.Networks.Count > 0)
         {
-            Adapter = network.Name,
-            Address = network.Address,
-            Received = FormatBytes(network.Downloaded),
-            Rate = FormatRate(network.SpeedBps)
-        }).ToList();
-        if (rows.Count == 0)
-            return EmptyMessage("No active adapter paths are reported for this download.");
-        var root = new DockPanel();
-        var note = new TextBlock
+            var chips = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
+            foreach (var network in item.Networks)
+            {
+                var chip = new Border
+                {
+                    Background = new SolidColorBrush(Color.FromRgb(15, 25, 38)),
+                    BorderBrush = new SolidColorBrush(Color.FromRgb(29, 47, 67)),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(6),
+                    Padding = new Thickness(9, 4, 9, 4),
+                    Margin = new Thickness(0, 0, 8, 4)
+                };
+                chip.Child = new TextBlock
+                {
+                    Text = $"{network.Name} ({network.Address})  •  {FormatBytes(network.Downloaded)}  @  {FormatRate(network.SpeedBps)}",
+                    FontSize = 11,
+                    Foreground = new SolidColorBrush(Color.FromRgb(196, 222, 238))
+                };
+                chips.Children.Add(chip);
+            }
+            leftPanel.Children.Add(chips);
+        }
+        else
         {
-            Text = "Adapter path totals are shown; the service does not expose exact HTTP segment counts.",
-            Foreground = (Brush)FindResource("MutedBrush"),
-            FontSize = 10,
-            Margin = new Thickness(0, 0, 0, 6)
-        };
-        DockPanel.SetDock(note, Dock.Top);
-        root.Children.Add(note);
-        root.Children.Add(CreateTable(rows,
-            ("Adapter", "Adapter", 1.4),
-            ("Address", "Address", 1.4),
-            ("Received", "Received", 1),
-            ("Rate", "Rate", 1)));
+            leftPanel.Children.Add(new TextBlock
+            {
+                Text = "Estimated chunk progress shown · no active adapter breakdown reported for this transfer.",
+                Foreground = (Brush)FindResource("MutedBrush"),
+                FontSize = 11,
+                Margin = new Thickness(2, 8, 0, 0)
+            });
+        }
+
+        root.Children.Add(leftPanel);
+        var chart = CreateThroughputChart();
+        Grid.SetColumn(chart, 1);
+        root.Children.Add(chart);
         return root;
     }
 
@@ -1539,14 +1810,26 @@ public partial class MainWindow : Window
         var max = Math.Max(0.1, samples.Max(sample => Math.Max(sample.DownloadMbps, sample.UploadMbps)));
         var plotHeight = height - 8;
         var spacing = samples.Length <= 1 ? width : width / (double)(samples.Length - 1);
-        var down = new Polyline { Stroke = (Brush)FindResource("AccentBrightBrush"), StrokeThickness = 2 };
-        var up = new Polyline { Stroke = (Brush)FindResource("SuccessBrush"), StrokeThickness = 2 };
+        var down = new Polyline { Stroke = new SolidColorBrush(Color.FromRgb(0, 229, 255)), StrokeThickness = 2 };
+        var downFill = new Polygon
+        {
+            Fill = new LinearGradientBrush(
+                Color.FromArgb(95, 0, 229, 255),
+                Color.FromArgb(8, 0, 229, 255),
+                90)
+        };
+        var up = new Polyline { Stroke = (Brush)FindResource("SuccessBrush"), StrokeThickness = 1.6 };
+        downFill.Points.Add(new Point(0, plotHeight));
         for (var i = 0; i < samples.Length; i++)
         {
             var x = i * spacing;
-            down.Points.Add(new Point(x, plotHeight - samples[i].DownloadMbps / max * plotHeight));
+            var downY = plotHeight - samples[i].DownloadMbps / max * plotHeight;
+            down.Points.Add(new Point(x, downY));
+            downFill.Points.Add(new Point(x, downY));
             up.Points.Add(new Point(x, plotHeight - samples[i].UploadMbps / max * plotHeight));
         }
+        downFill.Points.Add(new Point((samples.Length - 1) * spacing, plotHeight));
+        canvas.Children.Add(downFill);
         canvas.Children.Add(down);
         canvas.Children.Add(up);
     }

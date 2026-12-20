@@ -184,6 +184,7 @@ public sealed class AdapterViewModel : ObservableModel
     private string _address = "";
     private long _downRateBps;
     private long _upRateBps;
+    private double _throughputShare;
 
     public int InterfaceIndex { get; init; }
     public string Name
@@ -220,6 +221,18 @@ public sealed class AdapterViewModel : ObservableModel
 
     public ulong RateLimitBps { get; private set; }
     public string RateLimitText => RateLimitBps == 0 ? "Unlimited" : DownloadSnapshot.FormatRate((long)RateLimitBps);
+    public double ThroughputShare
+    {
+        get => _throughputShare;
+        set
+        {
+            if (Math.Abs(_throughputShare - value) > 0.1)
+            {
+                _throughputShare = value;
+                OnPropertyChanged();
+            }
+        }
+    }
 
     public static AdapterViewModel FromSnapshot(AdapterSnapshot snapshot, bool selected, ulong limit) =>
         new()
@@ -305,6 +318,10 @@ public sealed class TransferViewModel : ObservableModel
             : "—";
     public string AddedText => AddedAt == default ? "—" : AddedAt.ToLocalTime().ToString("dd/MM/yyyy", CultureInfo.CurrentCulture);
     public string Category => GetCategory(Name);
+    public string CategoryIcon => GetCategoryIcon(Name, Category, IsTorrent);
+    public bool IsCompleted => DisplayState == "Completed";
+    public bool IsActiveTransfer => DisplayState is "Downloading" or "Connecting" or "Verifying" or "Seeding";
+    public IReadOnlyList<bool> InlineSegmentStates => BuildInlineSegmentStates(Progress, IsActiveTransfer, IsCompleted);
     public string DownloadedText => $"{FormatBytes(Downloaded)} / {FormatBytes(Size)}";
     public string Identity => $"{(IsTorrent ? "torrent" : "download")}:{Id}";
 
@@ -390,6 +407,18 @@ public sealed class TransferViewModel : ObservableModel
         };
     }
 
+    public bool MatchesQuery(string? query)
+    {
+        if (string.IsNullOrWhiteSpace(query))
+            return true;
+
+        var trimmed = query.Trim();
+        return Name.Contains(trimmed, StringComparison.OrdinalIgnoreCase)
+            || Source.Contains(trimmed, StringComparison.OrdinalIgnoreCase)
+            || DisplayState.Contains(trimmed, StringComparison.OrdinalIgnoreCase)
+            || Category.Contains(trimmed, StringComparison.OrdinalIgnoreCase);
+    }
+
     private static string GetCategory(string name)
     {
         var extension = Path.GetExtension(name).ToLowerInvariant();
@@ -402,6 +431,42 @@ public sealed class TransferViewModel : ObservableModel
             ".pdf" or ".doc" or ".docx" or ".txt" or ".rtf" or ".odt" or ".xls" or ".xlsx" => "Documents",
             _ => "Other"
         };
+    }
+
+    private static string GetCategoryIcon(string name, string category, bool isTorrent)
+    {
+        if (isTorrent)
+            return "\uE774";
+
+        var extension = Path.GetExtension(name).ToLowerInvariant();
+        if (extension is ".iso" or ".img")
+            return "\uE958";
+
+        return category switch
+        {
+            "Programs" => "\uE74C",
+            "Videos" => "\uE714",
+            "Compressed" => "\uE8B7",
+            "Music" => "\uE8D6",
+            "Documents" => "\uE8A5",
+            _ => "\uE7C3"
+        };
+    }
+
+    private static IReadOnlyList<bool> BuildInlineSegmentStates(double progress, bool isActive, bool isCompleted)
+    {
+        const int segmentCount = 10;
+        var clamped = Math.Clamp(progress, 0d, 100d);
+        var filled = isCompleted || clamped >= 99.95
+            ? segmentCount
+            : clamped <= 0
+                ? 0
+                : Math.Clamp((int)Math.Round(clamped / 10d, MidpointRounding.AwayFromZero), isActive ? 1 : 0, segmentCount);
+
+        var states = new bool[segmentCount];
+        for (var i = 0; i < filled; i++)
+            states[i] = true;
+        return states;
     }
 
     private void NotifyAll()
@@ -438,6 +503,10 @@ public sealed class TransferViewModel : ObservableModel
         OnPropertyChanged(nameof(ConnectionsText));
         OnPropertyChanged(nameof(AddedText));
         OnPropertyChanged(nameof(Category));
+        OnPropertyChanged(nameof(CategoryIcon));
+        OnPropertyChanged(nameof(IsCompleted));
+        OnPropertyChanged(nameof(IsActiveTransfer));
+        OnPropertyChanged(nameof(InlineSegmentStates));
         OnPropertyChanged(nameof(DownloadedText));
         OnPropertyChanged(nameof(Identity));
     }
