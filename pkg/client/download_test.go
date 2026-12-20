@@ -2509,6 +2509,7 @@ func TestRecoverDownloadWithStreamFallsBackToWARPSystemStreamWhenAllAdaptersBloc
 		name:        "ranged.bin",
 		target:      target.String(),
 		final:       filepath.Join(dir, "ranged.bin"),
+		resumePath:  filepath.Join(dir, "recover-stream-warp.json"),
 		file:        file,
 		ctx:         context.Background(),
 		size:        int64(len(payload)),

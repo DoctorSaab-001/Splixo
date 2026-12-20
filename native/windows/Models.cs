@@ -164,6 +164,11 @@ public sealed class BrowserDuplicateNotice
     public string Action { get; set; } = "";
 }
 
+public sealed class DuplicatePreferences
+{
+    public string RememberedDuplicateAction { get; set; } = "";
+}
+
 public sealed class DownloadProbeResponse
 {
     public long Size { get; set; }
@@ -460,4 +465,27 @@ public sealed class SpeedSample
 {
     public double DownloadMbps { get; init; }
     public double UploadMbps { get; init; }
+}
+
+public sealed class BrowserDuplicatePrompt
+{
+    public string Id { get; set; } = "";
+    public string Url { get; set; } = "";
+    public string Filename { get; set; } = "";
+    public long Size { get; set; }
+    public DateTime CreatedAt { get; set; }
+    public DateTime ExpiresAt { get; set; }
+    public DateTime? ClaimedAt { get; set; }
+    public string Status { get; set; } = "";
+    public string Action { get; set; } = "";
+    public string ResolvedId { get; set; } = "";
+    public string Error { get; set; } = "";
+    public List<DownloadSnapshot> Duplicates { get; set; } = [];
+}
+
+public sealed class BrowserDuplicateResolution
+{
+    public string Id { get; set; } = "";
+    public string Action { get; set; } = "";
+    public string MatchId { get; set; } = "";
 }

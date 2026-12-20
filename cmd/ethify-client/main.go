@@ -183,6 +183,13 @@ func main() {
 
 	// Web Dashboard Mode
 	uiServer := client.NewUIServer(pm, "")
+	if !*noBrowserFlag {
+		dashboardURL := fmt.Sprintf("http://%s", *httpFlag)
+		uiServer.SetOpenDesktopWindow(func() {
+			// Best-effort nudge when a desktop UI is expected.
+			openDesktopWindow(dashboardURL, false, "", nil)
+		})
+	}
 	if transferSource != "" {
 		forwardTorrentWhenReady(*httpFlag, transferSource)
 	}

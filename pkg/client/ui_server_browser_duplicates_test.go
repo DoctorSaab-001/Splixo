@@ -273,3 +273,113 @@ func TestChangedURLRefreshDoesNotTreatTheTaskAsItsOwnDuplicate(t *testing.T) {
 		t.Fatalf("changed URL was swallowed as a duplicate instead of reaching refresh validation: %s", response.Body.String())
 	}
 }
+
+func newDuplicatePromptTestServer(t *testing.T) *UIServer {
+	t.Helper()
+	directory := t.TempDir()
+	manager := &DownloadManager{
+		outputDir: directory,
+		tasks: map[string]*downloadTask{
+			"existing": {
+				id: "existing", name: "archive.zip", target: "https://example.com/archive.zip",
+				final: filepath.Join(directory, "archive.zip"), size: 100,
+				state: "completed", addedAt: time.Now(),
+			},
+		},
+	}
+	return &UIServer{downloads: manager}
+}
+
+func createDuplicatePromptForTest(t *testing.T, server *UIServer) string {
+	t.Helper()
+	request := httptest.NewRequest(http.MethodPost, "/api/browser-downloads/prompt", duplicateTestBody(t, map[string]any{
+		"url":              "https://example.com/archive.zip",
+		"filename":         "archive.zip",
+		"size":             100,
+		"interfaceIndices": []int{1},
+	}))
+	response := httptest.NewRecorder()
+	server.handleBrowserDuplicatePrompt(response, request)
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("create prompt status = %d, want %d: %s", response.Code, http.StatusAccepted, response.Body.String())
+	}
+	var created struct {
+		ID     string `json:"id"`
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode created prompt: %v", err)
+	}
+	if created.ID == "" || created.Status != "pending" {
+		t.Fatalf("created prompt = %+v, want a pending prompt with an ID", created)
+	}
+	return created.ID
+}
+
+func TestBrowserDuplicatePromptClaimAndResolve(t *testing.T) {
+	server := newDuplicatePromptTestServer(t)
+	id := createDuplicatePromptForTest(t, server)
+
+	claimRequest := httptest.NewRequest(http.MethodGet, "/api/browser-downloads/prompt?claim=1", nil)
+	claimResponse := httptest.NewRecorder()
+	server.handleBrowserDuplicatePrompt(claimResponse, claimRequest)
+	var claimed browserDuplicatePrompt
+	if err := json.Unmarshal(claimResponse.Body.Bytes(), &claimed); err != nil {
+		t.Fatalf("decode claimed prompt: %v", err)
+	}
+	if claimed.ID != id || claimed.Status != "claimed" {
+		t.Fatalf("claimed prompt = %+v, want %s claimed", claimed, id)
+	}
+	if len(claimed.Matches) != 1 || claimed.Matches[0].ID != "existing" {
+		t.Fatalf("claimed prompt duplicates = %+v, want the existing transfer", claimed.Matches)
+	}
+
+	resolveRequest := httptest.NewRequest(http.MethodPost, "/api/browser-downloads/prompt", duplicateTestBody(t, map[string]any{
+		"id": id, "action": "resume", "matchId": "existing",
+	}))
+	resolveResponse := httptest.NewRecorder()
+	server.handleBrowserDuplicatePrompt(resolveResponse, resolveRequest)
+	if resolveResponse.Code != http.StatusOK {
+		t.Fatalf("resolve prompt status = %d, want %d: %s", resolveResponse.Code, http.StatusOK, resolveResponse.Body.String())
+	}
+	var resolved struct {
+		Status     string `json:"status"`
+		Action     string `json:"action"`
+		TransferID string `json:"transferId"`
+	}
+	if err := json.Unmarshal(resolveResponse.Body.Bytes(), &resolved); err != nil {
+		t.Fatalf("decode resolved prompt: %v", err)
+	}
+	if resolved.Status != "resolved" || resolved.Action != "open" || resolved.TransferID != "existing" {
+		t.Fatalf("resolved prompt = %+v, want the completed transfer to open", resolved)
+	}
+
+	pollRequest := httptest.NewRequest(http.MethodGet, "/api/browser-downloads/prompt?id="+id, nil)
+	pollResponse := httptest.NewRecorder()
+	server.handleBrowserDuplicatePrompt(pollResponse, pollRequest)
+	var polled browserDuplicatePrompt
+	if err := json.Unmarshal(pollResponse.Body.Bytes(), &polled); err != nil {
+		t.Fatalf("decode polled prompt: %v", err)
+	}
+	if polled.Status != "resolved" || polled.ResolvedID != "existing" {
+		t.Fatalf("polled prompt = %+v, want resolved with transfer ID", polled)
+	}
+}
+
+func TestBrowserDuplicatePromptExpiresWithoutNativeUI(t *testing.T) {
+	server := newDuplicatePromptTestServer(t)
+	id := createDuplicatePromptForTest(t, server)
+
+	server.expireBrowserDuplicatePrompts()
+
+	request := httptest.NewRequest(http.MethodGet, "/api/browser-downloads/prompt?id="+id, nil)
+	response := httptest.NewRecorder()
+	server.handleBrowserDuplicatePrompt(response, request)
+	var prompt browserDuplicatePrompt
+	if err := json.Unmarshal(response.Body.Bytes(), &prompt); err != nil {
+		t.Fatalf("decode expired prompt: %v", err)
+	}
+	if prompt.Status != "expired" {
+		t.Fatalf("prompt status = %q, want expired", prompt.Status)
+	}
+}

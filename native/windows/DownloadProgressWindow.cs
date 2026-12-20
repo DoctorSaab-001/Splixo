@@ -44,9 +44,6 @@ internal sealed class DownloadProgressWindow : Window
     private bool _polling;
     private string _currentState = "";
 
-    [DllImport("dwmapi.dll")]
-    private static extern int DwmSetWindowAttribute(nint hwnd, int attribute, ref int value, int valueSize);
-
     public DownloadProgressWindow(SplixoApi api, string transferId, Func<int[]> selectedAdaptersProvider)
     {
         _api = api;
@@ -63,12 +60,9 @@ internal sealed class DownloadProgressWindow : Window
         Background = (Brush)System.Windows.Application.Current.FindResource("CanvasBrush");
         Foreground = (Brush)System.Windows.Application.Current.FindResource("InkBrush");
 
+        WindowThemeHelper.ApplyDarkTitleBar(this);
         Loaded += async (_, _) =>
         {
-            var handle = new WindowInteropHelper(this).Handle;
-            var dark = 1;
-            if (DwmSetWindowAttribute(handle, 20, ref dark, sizeof(int)) != 0)
-                DwmSetWindowAttribute(handle, 19, ref dark, sizeof(int));
             await RefreshStatusAsync();
             _timer.Start();
         };

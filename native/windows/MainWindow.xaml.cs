@@ -82,6 +82,7 @@ public partial class MainWindow : Window
         _preferences = WindowsPreferences.Load();
         InitializeComponent();
         DataContext = this;
+        WindowThemeHelper.ApplyDarkTitleBar(this);
         ShowProgressOnStartMenuItem.IsChecked = _preferences.ShowProgressWindowOnStart;
         _refreshTimer.Tick += async (_, _) => await RefreshAsync();
         InitializeTrayIcon();
@@ -90,20 +91,16 @@ public partial class MainWindow : Window
     private async void Window_Loaded(object sender, RoutedEventArgs e)
     {
         _loaded = true;
-        ApplyDarkTitleBar();
+        ApplyWindowIcon();
         _selectedNavigationButton = AllDownloadsNavButton;
         AllDownloadsNavButton.Background = (Brush)FindResource("AccentSoftBrush");
+        await LoadRememberedDuplicateChoiceAsync();
         await RefreshAsync();
         _refreshTimer.Start();
     }
 
-    private void ApplyDarkTitleBar()
+    private void ApplyWindowIcon()
     {
-        var handle = new WindowInteropHelper(this).Handle;
-        var dark = 1;
-        if (DwmSetWindowAttribute(handle, 20, ref dark, sizeof(int)) != 0)
-            DwmSetWindowAttribute(handle, 19, ref dark, sizeof(int));
-
         var iconPath = Path.Combine(AppContext.BaseDirectory, "icon.ico");
         if (File.Exists(iconPath))
             Icon = new BitmapImage(new Uri(iconPath, UriKind.Absolute));
@@ -296,6 +293,7 @@ public partial class MainWindow : Window
                 ErrorText.Visibility = Visibility.Collapsed;
             RestoreSelection(selectedIdentity);
             await CheckPendingBrowserDuplicateNoticeAsync();
+            await CheckPendingBrowserDuplicatePromptAsync();
         }
         catch (Exception exception) when (IsServiceException(exception))
         {
@@ -638,6 +636,7 @@ public partial class MainWindow : Window
             Background = (Brush)FindResource("PanelBrush"),
             Foreground = (Brush)FindResource("InkBrush")
         };
+        WindowThemeHelper.ApplyDarkTitleBar(dialog);
         var root = new Grid { Margin = new Thickness(18) };
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
@@ -744,10 +743,7 @@ public partial class MainWindow : Window
             match = selected;
             choice = dialog.Choice;
             if (dialog.RememberChoice)
-            {
-                _preferences.RememberedDuplicateAction = choice.ToString();
-                WindowsPreferences.Save(_preferences);
-            }
+                await SaveRememberedDuplicateChoiceAsync(choice.ToString());
         }
 
         switch (choice)
@@ -786,9 +782,9 @@ public partial class MainWindow : Window
                 var matchIsTorrent = string.Equals(match.Kind, "torrent", StringComparison.OrdinalIgnoreCase);
                 if (match.State == "completed")
                 {
-                    var openComplete = MessageBox.Show(this,
+                    var openComplete = SplixoMessageWindow.Show(this,
                         $"\"{match.Name}\" is already downloaded.\n\nLocation: {match.Location}\n\nOpen the containing folder now?",
-                        "Download complete", MessageBoxButton.YesNo, MessageBoxImage.Information);
+                        "Download complete", MessageWindowButtonSet.YesNo, MessageWindowIcon.Information);
                     if (openComplete == MessageBoxResult.Yes)
                     {
                         var actionPath = matchIsTorrent ? "api/torrents/action" : "api/downloads/action";
@@ -864,9 +860,9 @@ public partial class MainWindow : Window
     private async void Remove_Click(object sender, RoutedEventArgs e)
     {
         if (TransferGrid.SelectedItem is not TransferViewModel transfer) return;
-        var choice = MessageBox.Show(this,
+        var choice = SplixoMessageWindow.Show(this,
             "Remove this transfer from Splixo?\n\nYes: remove and delete downloaded files\nNo: remove the transfer but keep downloaded files",
-            "Remove transfer", MessageBoxButton.YesNoCancel, MessageBoxImage.Warning);
+            "Remove transfer", MessageWindowButtonSet.YesNoCancel, MessageWindowIcon.Warning);
         if (choice == MessageBoxResult.Cancel) return;
 
         try
@@ -921,6 +917,99 @@ public partial class MainWindow : Window
         _errorExpiresAt = DateTime.UtcNow.AddSeconds(12);
     }
 
+    private async Task LoadRememberedDuplicateChoiceAsync()
+    {
+        try
+        {
+            var preferences = await _api.GetOptionalAsync<DuplicatePreferences>("api/preferences");
+            if (preferences is null) return;
+            var action = preferences.RememberedDuplicateAction.Trim();
+            if (action.Length > 0 &&
+                (!Enum.TryParse<DuplicateChoice>(action, out var parsed) || parsed == DuplicateChoice.None))
+                return;
+            _preferences.RememberedDuplicateAction = action.Length > 0 ? action : null;
+            WindowsPreferences.Save(_preferences);
+        }
+        catch (Exception exception) when (IsServiceException(exception))
+        {
+            // Keep the locally remembered choice when the service is unavailable or older.
+        }
+    }
+
+    private async Task SaveRememberedDuplicateChoiceAsync(string? action)
+    {
+        _preferences.RememberedDuplicateAction = action;
+        WindowsPreferences.Save(_preferences);
+        try
+        {
+            await _api.PostAsync("api/preferences", new { rememberedDuplicateAction = action ?? "" });
+        }
+        catch (Exception exception) when (IsServiceException(exception))
+        {
+            // The choice still applies to this Windows UI; retry sync on the next change.
+        }
+    }
+
+    private async Task CheckPendingBrowserDuplicatePromptAsync()
+    {
+        var prompt = await _api.GetOptionalAsync<BrowserDuplicatePrompt>("api/browser-downloads/prompt?claim=1");
+        if (prompt is null || string.IsNullOrWhiteSpace(prompt.Id) ||
+            !string.Equals(prompt.Status, "claimed", StringComparison.OrdinalIgnoreCase))
+            return;
+
+        var matches = prompt.Duplicates ?? [];
+        DuplicateChoice choice;
+        DownloadSnapshot? match;
+        if (matches.Count > 0 &&
+            Enum.TryParse<DuplicateChoice>(_preferences.RememberedDuplicateAction, out var remembered) &&
+            remembered != DuplicateChoice.None)
+        {
+            match = matches[0];
+            choice = remembered;
+            if (choice == DuplicateChoice.Overwrite &&
+                match.State != "completed")
+                choice = DuplicateChoice.ResumeOrShowComplete;
+        }
+        else
+        {
+            var dialog = new DuplicateConflictWindow(
+                matches,
+                string.IsNullOrWhiteSpace(prompt.Filename) ? prompt.Url : prompt.Filename,
+                false)
+            {
+                Owner = this
+            };
+            if (dialog.ShowDialog() != true)
+            {
+                await _api.PostAsync("api/browser-downloads/prompt", new BrowserDuplicateResolution
+                {
+                    Id = prompt.Id,
+                    Action = "cancel"
+                });
+                return;
+            }
+            choice = dialog.Choice;
+            match = dialog.SelectedMatch ?? (matches.Count > 0 ? matches[0] : null);
+            if (dialog.RememberChoice)
+                await SaveRememberedDuplicateChoiceAsync(choice.ToString());
+        }
+
+        var resolution = new BrowserDuplicateResolution
+        {
+            Id = prompt.Id,
+            MatchId = match?.Id ?? "",
+            Action = choice switch
+            {
+                DuplicateChoice.AddCopy => "add",
+                DuplicateChoice.Overwrite => "overwrite",
+                DuplicateChoice.ResumeOrShowComplete => "resume",
+                _ => "cancel"
+            }
+        };
+        await _api.PostAsync("api/browser-downloads/prompt", resolution);
+        await RefreshAsync();
+    }
+
     private async Task CheckPendingBrowserDuplicateNoticeAsync()
     {
         var notice = await _api.GetOptionalAsync<BrowserDuplicateNotice>("api/browser-downloads/pending");
@@ -965,10 +1054,9 @@ public partial class MainWindow : Window
         WindowsPreferences.Save(_preferences);
     }
 
-    private void ResetDuplicateChoice_Click(object sender, RoutedEventArgs e)
+    private async void ResetDuplicateChoice_Click(object sender, RoutedEventArgs e)
     {
-        _preferences.RememberedDuplicateAction = null;
-        WindowsPreferences.Save(_preferences);
+        await SaveRememberedDuplicateChoiceAsync(null);
         _trayIcon?.ShowBalloonTip(3000, "Splixo", "Duplicate download prompt has been re-enabled.", Forms.ToolTipIcon.Info);
     }
 
@@ -1052,9 +1140,9 @@ public partial class MainWindow : Window
 
     private async void LaunchProxyApp_Click(object sender, RoutedEventArgs e)
     {
-        var choice = MessageBox.Show(this,
+        var choice = SplixoMessageWindow.Show(this,
             "Launch Steam through Splixo's local proxy?\n\nYes: Launch Steam\nNo: Choose another executable (.exe)\nCancel: Close",
-            "Launch App via Proxy", MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
+            "Launch App via Proxy", MessageWindowButtonSet.YesNoCancel, MessageWindowIcon.Question);
         if (choice == MessageBoxResult.Cancel) return;
 
         object body;
@@ -1486,6 +1574,7 @@ public partial class MainWindow : Window
             Background = (Brush)FindResource("CanvasBrush"),
             Foreground = (Brush)FindResource("InkBrush")
         };
+        WindowThemeHelper.ApplyDarkTitleBar(dialog);
         var root = new DockPanel { Margin = new Thickness(18) };
         var note = new TextBlock
         {
@@ -1560,9 +1649,9 @@ public partial class MainWindow : Window
 
     private void About_Click(object sender, RoutedEventArgs e)
     {
-        MessageBox.Show(this,
+        SplixoMessageWindow.Show(this,
             "Splixo\n\nA multi-adapter download manager for Windows.\n\nTraffic is distributed across separate connections; a single connection is not transparently bonded.",
-            "About Splixo", MessageBoxButton.OK, MessageBoxImage.Information);
+            "About Splixo", MessageWindowButtonSet.Ok, MessageWindowIcon.Information);
     }
 
     private void Exit_Click(object sender, RoutedEventArgs e) => ExitApplication();

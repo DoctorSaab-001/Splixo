@@ -14,13 +14,14 @@ import (
 
 // UserConfig represents the persistent settings and custom entries of the gamer.
 type UserConfig struct {
-	Nickname          string                        `json:"nickname"`
-	LastSelectedGame  string                        `json:"lastSelectedGame"`
-	CustomGames       []profiles.GameDefinition     `json:"customGames"`
-	Tweaks            map[string]bool               `json:"tweaks"`
-	GameServers       map[string][]GameServerRecord `json:"gameServers,omitempty"`
-	AdapterRateCaps   map[int]uint64                `json:"adapterRateCaps,omitempty"`
-	DownloadDirectory string                        `json:"downloadDirectory,omitempty"`
+	Nickname                  string                        `json:"nickname"`
+	LastSelectedGame          string                        `json:"lastSelectedGame"`
+	CustomGames               []profiles.GameDefinition     `json:"customGames"`
+	Tweaks                    map[string]bool               `json:"tweaks"`
+	GameServers               map[string][]GameServerRecord `json:"gameServers,omitempty"`
+	AdapterRateCaps           map[int]uint64                `json:"adapterRateCaps,omitempty"`
+	DownloadDirectory         string                        `json:"downloadDirectory,omitempty"`
+	RememberedDuplicateAction string                        `json:"rememberedDuplicateAction,omitempty"`
 }
 
 // GameServerRecord remembers one measured game-server endpoint (GearUP keeps a
@@ -213,6 +214,27 @@ func (cs *ConfigStore) SetTweaks(tweaks map[string]bool) {
 	}
 	cs.mu.Unlock()
 	_ = cs.Save()
+}
+
+// RememberedDuplicateAction returns the persisted browser/manual duplicate choice.
+func (cs *ConfigStore) RememberedDuplicateAction() string {
+	cs.mu.RLock()
+	defer cs.mu.RUnlock()
+	return strings.TrimSpace(cs.config.RememberedDuplicateAction)
+}
+
+// SetRememberedDuplicateAction persists the duplicate choice ("" clears it).
+func (cs *ConfigStore) SetRememberedDuplicateAction(action string) error {
+	action = strings.TrimSpace(action)
+	switch action {
+	case "", "AddCopy", "Overwrite", "ResumeOrShowComplete":
+	default:
+		return fmt.Errorf("invalid duplicate action %q", action)
+	}
+	cs.mu.Lock()
+	cs.config.RememberedDuplicateAction = action
+	cs.mu.Unlock()
+	return cs.Save()
 }
 
 // RecordGameServer stores one measured game-server endpoint for a game, most

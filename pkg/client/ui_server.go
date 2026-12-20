@@ -32,6 +32,8 @@ type UIServer struct {
 	browserIntegrationLastSeen   time.Time
 	browserDuplicateMu           sync.Mutex
 	browserDuplicateNotices      []browserDuplicateNotice
+	browserDuplicatePromptMu     sync.Mutex
+	browserDuplicatePrompts      []browserDuplicatePrompt
 	systemTraffic                *systemTrafficMeter
 	localProxy                   *LocalProxyManager
 	localRouter                  localSystemRouter
@@ -43,6 +45,7 @@ type UIServer struct {
 	systemProxyMu                sync.Mutex
 	systemProxyStartedLocalProxy bool
 	shutdownOnce                 sync.Once
+	openDesktopWindow            func()
 }
 
 // NewUIServer creates a new dashboard UI server.
@@ -116,7 +119,9 @@ func (u *UIServer) setupRoutes() *http.ServeMux {
 	mux.HandleFunc("/api/download-location", u.handleDownloadLocation)
 	mux.HandleFunc("/api/browser-integration", u.handleBrowserIntegration)
 	mux.HandleFunc("/api/browser-integration/heartbeat", u.handleBrowserIntegrationHeartbeat)
+	mux.HandleFunc("/api/preferences", u.handlePreferences)
 	mux.HandleFunc("/api/browser-downloads/pending", u.handleBrowserDuplicateHandoff)
+	mux.HandleFunc("/api/browser-downloads/prompt", u.handleBrowserDuplicatePrompt)
 	mux.HandleFunc("/api/system-traffic", u.handleSystemTraffic)
 	mux.HandleFunc("/api/downloads", u.handleDownloads)
 	mux.HandleFunc("/api/downloads/probe", u.handleDownloadProbe)
@@ -225,6 +230,7 @@ func (u *UIServer) shutdownResources() {
 			}
 		}
 		u.systemProxyStartedLocalProxy = false
+		u.expireBrowserDuplicatePrompts()
 	})
 }
 
@@ -254,6 +260,39 @@ func (u *UIServer) handleDesktopStatus(w http.ResponseWriter, r *http.Request) {
 		"freeBytes": freeBytes,
 		"dhtNodes":  dhtNodes,
 	})
+}
+
+func (u *UIServer) SetOpenDesktopWindow(fn func()) { u.openDesktopWindow = fn }
+
+func (u *UIServer) handlePreferences(w http.ResponseWriter, r *http.Request) {
+	if u.configStore == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "preferences unavailable")
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"rememberedDuplicateAction": u.configStore.RememberedDuplicateAction(),
+		})
+	case http.MethodPost:
+		r.Body = http.MaxBytesReader(w, r.Body, 16*1024)
+		var req struct {
+			RememberedDuplicateAction string `json:"rememberedDuplicateAction"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid preferences: "+err.Error())
+			return
+		}
+		if err := u.configStore.SetRememberedDuplicateAction(req.RememberedDuplicateAction); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": true})
+	default:
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+	}
 }
 
 func (u *UIServer) routerStatus() localRouterStatus {

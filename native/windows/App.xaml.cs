@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Windows;
 
@@ -28,6 +28,8 @@ public partial class App : System.Windows.Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        WindowThemeHelper.InitializeAppTheme();
+
         var taskbarAction = e.Args
             .FirstOrDefault(arg => arg.StartsWith("--taskbar-action=", StringComparison.Ordinal))
             ?.Split('=', 2)[1];

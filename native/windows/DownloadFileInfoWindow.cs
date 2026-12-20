@@ -57,9 +57,6 @@ internal sealed class DownloadFileInfoWindow : Window
     private string _lastAutoDirectory = "";
     private bool _userEditedSavePath;
 
-    [DllImport("dwmapi.dll")]
-    private static extern int DwmSetWindowAttribute(nint hwnd, int attribute, ref int value, int valueSize);
-
     public DownloadFileInfoResult? Result { get; private set; }
 
     public DownloadFileInfoWindow(
@@ -294,13 +291,9 @@ internal sealed class DownloadFileInfoWindow : Window
         Grid.SetColumnSpan(actions, 2);
         root.Children.Add(actions);
 
+        WindowThemeHelper.ApplyDarkTitleBar(this);
         Loaded += async (_, _) =>
         {
-            var handle = new WindowInteropHelper(this).Handle;
-            var dark = 1;
-            if (DwmSetWindowAttribute(handle, 20, ref dark, sizeof(int)) != 0)
-                DwmSetWindowAttribute(handle, 19, ref dark, sizeof(int));
-
             _urlBox.Focus();
             _urlBox.SelectAll();
             if (!string.IsNullOrWhiteSpace(_urlBox.Text))

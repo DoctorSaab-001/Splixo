@@ -35,9 +35,6 @@ internal sealed class DuplicateConflictWindow : Window
     private readonly bool _incomingIsTorrent;
     private readonly string _incomingSource;
 
-    [DllImport("dwmapi.dll")]
-    private static extern int DwmSetWindowAttribute(nint hwnd, int attribute, ref int value, int valueSize);
-
     public DuplicateChoice Choice { get; private set; }
     public bool RememberChoice => _rememberCheck.IsChecked == true;
     public DownloadSnapshot? SelectedMatch => _matches.SelectedItem as DownloadSnapshot;
@@ -56,13 +53,7 @@ internal sealed class DuplicateConflictWindow : Window
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         Background = (Brush)System.Windows.Application.Current.FindResource("CanvasBrush");
         Foreground = (Brush)System.Windows.Application.Current.FindResource("InkBrush");
-        Loaded += (_, _) =>
-        {
-            var handle = new WindowInteropHelper(this).Handle;
-            var dark = 1;
-            if (DwmSetWindowAttribute(handle, 20, ref dark, sizeof(int)) != 0)
-                DwmSetWindowAttribute(handle, 19, ref dark, sizeof(int));
-        };
+        WindowThemeHelper.ApplyDarkTitleBar(this);
 
         var root = new DockPanel { Margin = new Thickness(20) };
         Content = root;

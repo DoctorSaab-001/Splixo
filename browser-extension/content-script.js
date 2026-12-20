@@ -72,14 +72,19 @@
       if (!captureSettings?.enabled) return;
       event.preventDefault();
       event.stopPropagation();
-      void splixoIsReady().then((ready) => {
-        if (ready) {
-          void chrome.runtime.sendMessage({
+      void splixoIsReady().then(async (ready) => {
+        if (!ready) {
+          location.href = link.href;
+          return;
+        }
+        try {
+          const result = await chrome.runtime.sendMessage({
             type: "ethify-magnet",
             url: link.href,
             referer: location.href,
           });
-        } else {
+          if (!result?.accepted) location.href = link.href;
+        } catch {
           location.href = link.href;
         }
       });
@@ -99,15 +104,20 @@
 
     event.preventDefault();
     event.stopPropagation();
-    void splixoIsReady().then((ready) => {
-      if (ready) {
-        void chrome.runtime.sendMessage({
+    void splixoIsReady().then(async (ready) => {
+      if (!ready) {
+        location.href = url.href;
+        return;
+      }
+      try {
+        const result = await chrome.runtime.sendMessage({
           type: "ethify-link-download",
           url: url.href,
           filename: downloadName,
           referer: window.location.href,
         });
-      } else {
+        if (!result?.accepted) location.href = url.href;
+      } catch {
         location.href = url.href;
       }
     });

@@ -2,12 +2,9 @@ const DEFAULT_EXTENSIONS = "*";
 const altPressedTabs = new Set();
 const capturingDownloads = new Set();
 const acceptedDownloads = new Set();
-const duplicateActionsInFlight = new Set();
 const requestHeadersByURL = new Map();
 const REQUEST_HEADER_CACHE_TTL_MS = 15_000;
 const MAX_CACHED_REQUEST_URLS = 512;
-const PENDING_BROWSER_DUPLICATE_TTL_MS = 15 * 60 * 1000;
-const MAX_PENDING_BROWSER_DUPLICATES = 16;
 const FORWARDED_REQUEST_HEADERS = new Set(["cookie", "referer", "authorization", "user-agent"]);
 const DNR_RULE_ID = 1;
 const SESSION_ALLOW_RULE_MIN = 1000;
@@ -20,6 +17,7 @@ const DNR_EXTENSIONS = [
 ];
 const tabMediaURLs = new Map();
 void chrome.storage.local.remove("lastEraseError");
+void chrome.storage.local.remove("pendingBrowserDuplicates");
 
 function redactDiagnosticText(value) {
   return String(value || "")
@@ -295,87 +293,10 @@ function browserFilename(path) {
   return typeof path === "string" ? path.split(/[\\/]/).pop() || "" : "";
 }
 
-async function readPendingBrowserDuplicates() {
-  const stored = await chrome.storage.local.get({ pendingBrowserDuplicates: [] });
-  const pending = Array.isArray(stored.pendingBrowserDuplicates)
-    ? stored.pendingBrowserDuplicates
-    : [];
-  const current = pending.filter((item) =>
-    item && typeof item.requestId === "string" && item.expiresAt > Date.now(),
-  );
-  if (current.length !== pending.length) {
-    await chrome.storage.local.set({ pendingBrowserDuplicates: current });
-    await syncDuplicateBadge(current.length);
-  }
-  return current;
-}
-
-async function syncDuplicateBadge(count) {
-  await chrome.action.setBadgeText({ text: count > 0 ? String(Math.min(count, 9)) : "" });
-  if (count > 0) await chrome.action.setBadgeBackgroundColor({ color: "#b98432" });
-}
-
-async function openDuplicatePopupWindow() {
-  const popupBase = chrome.runtime.getURL("popup.html");
-  try {
-    const windows = await chrome.windows.getAll({ populate: true, windowTypes: ["popup"] });
-    const existing = windows.find((win) =>
-      Array.isArray(win.tabs) && win.tabs.some((tab) => typeof tab.url === "string" && tab.url.startsWith(popupBase)),
-    );
-    if (existing?.id) {
-      await chrome.windows.update(existing.id, { focused: true });
-      return;
-    }
-    await chrome.windows.create({
-      url: `${popupBase}?duplicate=1`,
-      type: "popup",
-      width: 420,
-      height: 540,
-      focused: true,
-    });
-  } catch {
-    // Fall back to toolbar badge if popup window creation is blocked.
-  }
-}
-
-async function queueBrowserDuplicateChoice(request) {
-  const pending = await readPendingBrowserDuplicates();
-  const existing = pending.find((item) =>
-    item.browserDownloadId === request.browserDownloadId &&
-    item.url === request.url &&
-    item.filename === request.filename,
-  );
-  if (existing) {
-    await openDuplicatePopupWindow();
-    return existing;
-  }
-  if (pending.length >= MAX_PENDING_BROWSER_DUPLICATES) {
-    throw new Error("Too many duplicate choices are waiting. Resolve one in the extension popup first.");
-  }
-  const item = {
-    ...request,
-    requestId: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
-    expiresAt: Date.now() + PENDING_BROWSER_DUPLICATE_TTL_MS,
-  };
-  pending.push(item);
-  await chrome.storage.local.set({ pendingBrowserDuplicates: pending });
-  await syncDuplicateBadge(pending.length);
-  await openDuplicatePopupWindow();
-  return item;
-}
-
-function parentFolder(path) {
-  if (typeof path !== "string") return "";
-  const separator = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
-  return separator > 0 ? path.slice(0, separator) : "";
-}
-
 async function captureDownload(item, allowPending = false) {
   if (!item.url || !/^https?:\/\//i.test(item.url) ||
       (!allowPending && item.state !== "in_progress") ||
       acceptedDownloads.has(item.id)) return;
-  const pendingDuplicates = await readPendingBrowserDuplicates();
-  if (pendingDuplicates.some((pending) => pending.browserDownloadId === item.id)) return;
   if (capturingDownloads.has(item.id)) return;
   if (altPressedTabs.has(item.tabId)) return;
   const settings = await chrome.storage.local.get({ excludedSites: "" });
@@ -440,18 +361,20 @@ async function forwardToEthify(url, referer = "", browserItem, requestedFilename
     let result = await response.json().catch(() => ({}));
     if (!response.ok && response.status === 409 && Array.isArray(result.duplicates)) {
       if (!isTorrent) {
-        await queueBrowserDuplicateChoice({
-          browserDownloadId: Number.isInteger(browserItem?.id) ? browserItem.id : null,
+        const prompt = await postBrowserDuplicatePrompt(ethifyURL, {
           url,
           filename: filename || browserFilename(url) || "download",
           size,
           headers,
           interfaceIndices,
-          duplicates: result.duplicates.filter((match) => match && typeof match.id === "string").slice(0, 20),
         });
-        await setResult(browserItem
-          ? "A matching transfer exists. Choose an option in the duplicate popup; the browser copy continues until you choose."
-          : "A matching transfer exists. Choose an option in the duplicate popup.");
+        const resolved = await waitForBrowserDuplicatePrompt(ethifyURL, prompt.id);
+        if (!resolved || resolved.status === "expired" || resolved.status === "cancelled") {
+          await setResult("Duplicate prompt was not handled in Splixo; the browser download will continue.");
+          return { accepted: false, duplicate: true };
+        }
+        const browserWarning = await maybeCancelBrowserAfterResolvedDuplicate(browserItem?.id, resolved, ethifyURL);
+        await setResult(browserDuplicateResolvedMessage(resolved, filename || browserFilename(url) || "download", browserWarning));
         return { accepted: true, duplicate: true };
       }
       const pendingResponse = await fetch(`${ethifyURL}/api/browser-downloads/pending`, {
@@ -528,6 +451,74 @@ async function forwardToEthify(url, referer = "", browserItem, requestedFilename
   }
 }
 
+
+async function postBrowserDuplicatePrompt(ethifyURL, payload) {
+  const response = await fetch(`${ethifyURL}/api/browser-downloads/prompt`, {
+    method: "POST",
+    headers: { "Content-Type": "text/plain" },
+    body: JSON.stringify(payload),
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(result.error || "Splixo could not create the duplicate prompt");
+  if (!result.id) throw new Error("Splixo did not return a duplicate prompt ID");
+  return result;
+}
+
+async function waitForBrowserDuplicatePrompt(ethifyURL, id, timeoutMs = 180000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    let response;
+    try {
+      response = await fetch(`${ethifyURL}/api/browser-downloads/prompt?id=${encodeURIComponent(id)}`);
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      continue;
+    }
+    const result = await response.json().catch(() => ({}));
+    const status = result?.status;
+    if (status === "resolved" || status === "cancelled" || status === "expired") return result;
+    await new Promise((resolve) => setTimeout(resolve, 800));
+  }
+  return { status: "expired" };
+}
+
+function browserDuplicateResolvedMessage(resolved, fallbackName, browserWarning = "") {
+  const name = resolved.name || fallbackName || "download";
+  let msg;
+  if (resolved.action === "open") msg = `${name} is already complete in Splixo.`;
+  else if (resolved.action === "resume") msg = `Resumed ${name} in Splixo.`;
+  else if (resolved.action === "overwrite") msg = `Started a fresh replacement for ${name} in Splixo.`;
+  else if (resolved.action === "add") msg = `Added ${name} as a copy in Splixo.`;
+  else if (resolved.action === "cancel") msg = `Duplicate prompt dismissed for ${name}.`;
+  else msg = `${name} was handled in Splixo.`;
+  return `${msg}${browserWarning}`;
+}
+
+async function maybeCancelBrowserAfterResolvedDuplicate(browserDownloadId, resolved, ethifyURL) {
+  if (!Number.isInteger(browserDownloadId)) return "";
+  const [browserItem] = await chrome.downloads.search({ id: browserDownloadId });
+  if (!browserItem) return "";
+  if (browserItem.state !== "in_progress") {
+    if (browserItem.state === "complete") return " The browser copy finished while you were choosing and was left in place.";
+    return "";
+  }
+  try {
+    await chrome.downloads.cancel(browserDownloadId);
+  } catch (error) {
+    await recordDiagnostic(error);
+    if (resolved && resolved.transferId && (resolved.action === "add" || resolved.action === "overwrite")) {
+      try { await cancelEthifyDownload(resolved.transferId, ethifyURL); } catch {}
+    }
+    return " Could not stop the browser copy.";
+  }
+  try {
+    const erased = await chrome.downloads.erase({ id: browserDownloadId });
+    if (!erased.includes(browserDownloadId)) return " The canceled browser entry may remain in history.";
+  } catch {
+    return " The canceled browser entry may remain in history.";
+  }
+  return "";
+}
 async function cancelEthifyDownload(id, ethifyURL) {
   const response = await fetch(`${ethifyURL}/api/downloads/cancel`, {
     method: "POST",
@@ -556,152 +547,6 @@ async function cancelEthifyDownload(id, ethifyURL) {
   }
   throw new Error("Splixo did not stop the temporary download");
 }
-
-async function resolveBrowserDuplicateChoice(requestId, matchId, action) {
-  if (!["add", "overwrite", "resume", "dismiss"].includes(action)) {
-    throw new Error("Choose Add duplicate, Overwrite, Resume, or Dismiss.");
-  }
-  const pending = await readPendingBrowserDuplicates();
-  const request = pending.find((item) => item.requestId === requestId);
-  if (!request) throw new Error("This duplicate choice expired; the browser download was left alone.");
-  if (action === "dismiss") {
-    const remaining = pending.filter((item) => item.requestId !== requestId);
-    await chrome.storage.local.set({ pendingBrowserDuplicates: remaining });
-    await syncDuplicateBadge(remaining.length);
-    const dismissedMessage = Number.isInteger(request.browserDownloadId)
-      ? "Skipped Splixo capture; the browser download was left running."
-      : "Dismissed duplicate download prompt.";
-    await setResult(dismissedMessage);
-    return dismissedMessage;
-  }
-  const match = request.duplicates.find((item) => item.id === matchId);
-  if (!match) throw new Error("The selected existing transfer is no longer available.");
-
-  if (Number.isInteger(request.browserDownloadId)) {
-    const [browserItem] = await chrome.downloads.search({ id: request.browserDownloadId });
-    if (browserItem?.state === "complete") {
-      throw new Error("The browser copy already finished and was left untouched; no second action was started.");
-    }
-  }
-
-  const ethifyURL = await ensureEthify();
-  const outputDirectory = match.kind === "download" ? parentFolder(match.location) : "";
-  const post = async (path, body) => {
-    const response = await fetch(`${ethifyURL}${path}`, {
-      method: "POST",
-      headers: { "Content-Type": "text/plain" },
-      body: JSON.stringify(body),
-    });
-    const result = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(result.error || `Splixo rejected the ${action} choice.`);
-    return result;
-  };
-
-  let createdID = "";
-  let message = "";
-  if (action === "add") {
-    const created = await post("/api/downloads", {
-      url: request.url,
-      interfaceIndices: request.interfaceIndices,
-      headers: request.headers,
-      filename: request.filename,
-      ...(outputDirectory ? { outputDirectory } : {}),
-      size: request.size,
-      allowDuplicate: true,
-    });
-    if (typeof created.id !== "string" || !created.id) {
-      throw new Error("Splixo did not return the new transfer ID.");
-    }
-    createdID = created.id;
-    message = `Added ${created.name || request.filename} as a numbered copy.`;
-  } else if (action === "overwrite") {
-    if (match.kind !== "download" || match.state !== "completed" || !outputDirectory) {
-      throw new Error("Only a completed download with a known file location can be overwritten.");
-    }
-    const replacement = await post("/api/downloads", {
-      url: request.url,
-      interfaceIndices: request.interfaceIndices,
-      headers: request.headers,
-      filename: match.name,
-      outputDirectory,
-      size: request.size,
-      replaceId: match.id,
-    });
-    if (typeof replacement.id !== "string" || !replacement.id) {
-      throw new Error("Splixo did not return the replacement transfer ID.");
-    }
-    createdID = replacement.id;
-    message = `Started a fresh replacement for ${match.name}; the old file stays safe until the new download completes.`;
-  } else if (match.kind === "download" &&
-      ["downloading", "resuming", "verifying", "cancelling"].includes(match.state)) {
-    message = `${match.name} is already active in Splixo.`;
-  } else {
-    if (match.kind !== "download" || !match.canResume ||
-        !["paused", "failed"].includes(match.state)) {
-      throw new Error("Only an incomplete, resumable download can use the refreshed link.");
-    }
-    const resumed = await post("/api/downloads/refresh", {
-      id: match.id,
-      url: request.url,
-      interfaceIndices: request.interfaceIndices,
-      headers: request.headers,
-    });
-    message = `Resumed ${resumed.name || match.name} using the new link.`;
-  }
-
-  let browserWarning = "";
-  if (Number.isInteger(request.browserDownloadId)) {
-    const [browserItem] = await chrome.downloads.search({ id: request.browserDownloadId });
-    if (browserItem?.state === "in_progress") {
-      try {
-        await chrome.downloads.cancel(request.browserDownloadId);
-      } catch (error) {
-        if (createdID) await cancelEthifyDownload(createdID, ethifyURL);
-        await recordDiagnostic(error);
-        const recovery = createdID
-          ? "The new Splixo transfer was stopped."
-          : "The existing Splixo transfer remains active.";
-        throw new Error(`Could not stop the browser copy. ${recovery}`);
-      }
-      try {
-        const erased = await chrome.downloads.erase({ id: request.browserDownloadId });
-        if (!erased.includes(request.browserDownloadId)) {
-          browserWarning = " The canceled browser entry may remain in history.";
-        }
-      } catch {
-        browserWarning = " The canceled browser entry may remain in history.";
-      }
-    } else if (browserItem?.state === "complete") {
-      browserWarning = " The browser copy finished while you were choosing and was left in place.";
-    }
-  }
-
-  await chrome.storage.local.set({
-    pendingBrowserDuplicates: pending.filter((item) => item.requestId !== requestId),
-  });
-  await syncDuplicateBadge(pending.length - 1);
-  await setResult(`${message}${browserWarning}`);
-  return `${message}${browserWarning}`;
-}
-
-chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (sender.id !== chrome.runtime.id || message?.type !== "ethify-duplicate-action") return;
-  if (duplicateActionsInFlight.has(message.requestId)) {
-    sendResponse({ ok: false, error: "That duplicate choice is already being applied." });
-    return;
-  }
-  duplicateActionsInFlight.add(message.requestId);
-  resolveBrowserDuplicateChoice(message.requestId, message.matchId, message.action)
-    .then((result) => sendResponse({ ok: true, message: result }))
-    .catch((error) => {
-      void recordDiagnostic(error);
-      const message = extensionErrorMessage(error, "Could not apply this choice. The current download was left unchanged.");
-      void setResult(message, true);
-      sendResponse({ ok: false, error: message });
-    })
-    .finally(() => duplicateActionsInFlight.delete(message.requestId));
-  return true;
-});
 
 async function reportConnection() {
   try {
@@ -818,7 +663,6 @@ chrome.runtime.onStartup.addListener(() => {
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === "ethify-browser-status") {
     void reportConnection();
-    void readPendingBrowserDuplicates();
   }
 });
 
