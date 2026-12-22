@@ -4,15 +4,17 @@ Splixo is a free, open-source multi-WAN connection manager and multi-thread down
 
 Splixo is the visible product name. The existing GitHub repository URL and legacy executable, storage, and browser-integration identifiers remain unchanged to preserve upgrades and existing integrations.
 
-**Download:** [Latest release and installers](https://github.com/aa13244296-ux/Splixo/releases/latest) · [Roadmap](ROADMAP.md)
+**Download:** No GitHub release is published yet on this fork. Build from source below, or watch [Releases](https://github.com/DoctorSaab-001/Splixo/releases) for future packages. · [Roadmap](ROADMAP.md)
 
 ## Run Splixo on Windows
 
-1. Download and run the Windows x64 setup installer from the [latest release](https://github.com/aa13244296-ux/Splixo/releases/latest).
+1. Build from source (see below), or download a package from [Releases](https://github.com/DoctorSaab-001/Splixo/releases) when one is published.
 2. Launch Splixo from the Start menu or desktop shortcut and approve the Windows UAC prompt; administrator rights are needed for the system-wide Wintun router.
 3. The Splixo desktop app opens in its own window. Closing the window hides Splixo to the notification area beside the clock; click its tray icon to reopen it, or right-click and choose **Exit** to shut it down. Leave **System-wide local router** off until you intentionally want to route IPv4 traffic through Splixo.
 
 ![Splixo Windows dashboard](docs/screenshots/splixo-dashboard.png)
+
+> **Screenshot note:** `docs/screenshots/splixo-dashboard.png` currently shows older Ethify-era UI/logo branding. Replace this file with an updated Splixo screenshot when available (keep the same path).
 
 To build the packaged app from source, install the frontend dependencies once:
 
@@ -38,7 +40,7 @@ The Windows app uses a native WPF desktop interface with the .NET runtime bundle
 
 ## Run Splixo on Linux
 
-The Linux installer is a Debian/Ubuntu `.deb` package available from the [latest release](https://github.com/aa13244296-ux/Splixo/releases/latest). Install it with:
+The Linux installer is a Debian/Ubuntu `.deb` package. No GitHub release is published yet on this fork; build from source below or check [Releases](https://github.com/DoctorSaab-001/Splixo/releases) for future packages. When a package is available, install it with:
 
 ```bash
 sudo apt install ./splixo_*_amd64.deb

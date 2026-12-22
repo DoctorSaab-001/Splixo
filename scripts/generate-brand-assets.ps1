@@ -32,7 +32,22 @@ public static class SplixoBrandAssets
                 jpg.Save(Path.Combine(directory, "logo.jpg"), ImageFormat.Jpeg);
             }
             DrawBanner(Path.Combine(directory, "banner.jpg"), logo);
-            WriteIcon(Path.Combine(directory, "icon.ico"), logo);
+            string markPath = Path.Combine(directory, "logo-mark.png");
+            using (Bitmap mark = RenderBadge(logo, 512, 724, 0.185f))
+            {
+                mark.Save(markPath, ImageFormat.Png);
+                string iconPath = Path.Combine(directory, "icon.ico");
+                WriteIcon(iconPath, mark);
+                foreach (string favicon in new string[] {
+                    Path.Combine(Path.GetDirectoryName(directory), "web", "favicon.ico"),
+                    Path.Combine(webAssets, "favicon.ico")
+                })
+                    File.Copy(iconPath, favicon, true);
+            }
+            File.Copy(markPath, Path.Combine(webAssets, "logo-mark.png"), true);
+            string uiPublicAssets = Path.Combine(Path.GetDirectoryName(directory), "ui_source", "public", "assets");
+            if (Directory.Exists(uiPublicAssets))
+                File.Copy(markPath, Path.Combine(uiPublicAssets, "logo-mark.png"), true);
         }
     }
 
@@ -62,21 +77,87 @@ public static class SplixoBrandAssets
         }
     }
 
-    private static void WriteIcon(string path, Image logo)
+    // Source artwork is 1024x1024 with the rounded-square badge at (150,142)-(874,866)
+    // and the V glyph centered near (512,496). The 512px badge below is the single
+    // source of truth for both the in-app header logo and every icon size.
+    private static Bitmap RenderBadge(Image logo, int size, int cropSide, float radiusRatio)
     {
-        int[] sizes = new int[] { 16, 24, 32, 48, 64, 128, 256 };
+        int badgeX = 150, badgeY = 142, badgeSize = 724;
+        int side = Math.Min(cropSide, badgeSize);
+        int x = Math.Max(badgeX, Math.Min(512 - side / 2, badgeX + badgeSize - side));
+        int y = Math.Max(badgeY, Math.Min(496 - side / 2, badgeY + badgeSize - side));
+        Bitmap frame = new Bitmap(size, size, PixelFormat.Format32bppArgb);
+        using (Graphics graphics = Graphics.FromImage(frame))
+        using (GraphicsPath path = new GraphicsPath())
+        {
+            Prepare(graphics, size);
+            graphics.Clear(Color.Transparent);
+            float d = size * radiusRatio * 2f;
+            path.AddArc(0, 0, d, d, 180, 90);
+            path.AddArc(size - d, 0, d, d, 270, 90);
+            path.AddArc(size - d, size - d, d, d, 0, 90);
+            path.AddArc(0, size - d, d, d, 90, 90);
+            path.CloseFigure();
+            graphics.SetClip(path);
+            graphics.DrawImage(logo, new Rectangle(0, 0, size, size), new Rectangle(x, y, side, side), GraphicsUnit.Pixel);
+        }
+        return frame;
+    }
+
+    // Scale the exact logo-mark artwork used by the WPF header into every ICO frame.
+    // Classic 32-bpp DIB frames (with an AND mask) avoid the alpha corruption WPF
+    // produces when it converts PNG-compressed ICO frames into window/taskbar icons.
+    private static void WriteIcon(string path, Image mark)
+    {
+        int[] sizes = new int[] { 16, 20, 24, 32, 40, 48, 64, 128, 256 };
         byte[][] images = new byte[sizes.Length][];
         for (int i = 0; i < sizes.Length; i++)
         {
-            using (Bitmap bitmap = new Bitmap(sizes[i], sizes[i], PixelFormat.Format32bppArgb))
-            using (MemoryStream stream = new MemoryStream())
-            using (Graphics graphics = Graphics.FromImage(bitmap))
+            int s = sizes[i];
+            using (Bitmap bitmap = new Bitmap(s, s, PixelFormat.Format32bppArgb))
             {
-                Prepare(graphics, sizes[i]);
-                graphics.Clear(Color.Transparent);
-                graphics.DrawImage(logo, 0, 0, sizes[i], sizes[i]);
-                bitmap.Save(stream, ImageFormat.Png);
-                images[i] = stream.ToArray();
+                using (Graphics graphics = Graphics.FromImage(bitmap))
+                {
+                    Prepare(graphics, s);
+                    graphics.Clear(Color.Transparent);
+                    graphics.DrawImage(mark, new Rectangle(0, 0, s, s),
+                        new Rectangle(0, 0, mark.Width, mark.Height), GraphicsUnit.Pixel);
+                }
+
+                int maskStride = ((s + 31) / 32) * 4;
+                byte[] color = new byte[s * s * 4];
+                byte[] mask = new byte[maskStride * s];
+                int p = 0;
+                for (int y = s - 1; y >= 0; y--)
+                {
+                    for (int x = 0; x < s; x++)
+                    {
+                        Color pixel = bitmap.GetPixel(x, y);
+                        color[p++] = pixel.B;
+                        color[p++] = pixel.G;
+                        color[p++] = pixel.R;
+                        color[p++] = pixel.A;
+                    }
+                }
+
+                using (MemoryStream stream = new MemoryStream())
+                using (BinaryWriter data = new BinaryWriter(stream))
+                {
+                    data.Write((uint)40);                     // BITMAPINFOHEADER size
+                    data.Write((int)s);                       // width
+                    data.Write((int)(s * 2));                 // height: color + AND mask
+                    data.Write((ushort)1);                    // planes
+                    data.Write((ushort)32);                   // bits per pixel
+                    data.Write((uint)0);                      // BI_RGB
+                    data.Write((uint)(color.Length + mask.Length));
+                    data.Write((int)0);
+                    data.Write((int)0);
+                    data.Write((uint)0);
+                    data.Write((uint)0);
+                    data.Write(color);
+                    data.Write(mask);
+                    images[i] = stream.ToArray();
+                }
             }
         }
 

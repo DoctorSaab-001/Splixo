@@ -2476,7 +2476,7 @@ function App() {
           <div className="titlebar-drag">
             <a className="brand" href="#" aria-label="Splixo home">
               <span className="brand-mark" aria-hidden="true">
-                <img src="/assets/logo.png" alt="" />
+                <img src="/assets/logo-mark.png" alt="" />
               </span>
               <span>Splixo</span>
             </a>
