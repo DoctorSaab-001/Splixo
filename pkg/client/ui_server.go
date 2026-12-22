@@ -83,14 +83,24 @@ func NewUIServer(pm *profiles.Manager, webDir string) *UIServer {
 		}
 	}
 
-	torrentManager := NewTorrentManager(defaultDownloadDirectory())
+	downloadDir := defaultDownloadDirectory()
 	if configured := strings.TrimSpace(cs.Get().DownloadDirectory); filepath.IsAbs(configured) {
-		if err := torrentManager.SetOutputDirectory(configured); err != nil {
-			log.Printf("[Torrent] Could not apply configured download folder: %v", err)
+		downloadDir = filepath.Clean(configured)
+	} else {
+		// Persist default on first run so Settings/API show a stable location.
+		if err := cs.SetDownloadDirectory(downloadDir); err != nil {
+			log.Printf("[Config] Could not persist default download folder %q: %v", downloadDir, err)
 		}
 	}
+	if err := os.MkdirAll(downloadDir, 0755); err != nil {
+		log.Printf("[Config] Could not create download folder %q: %v", downloadDir, err)
+	}
+	torrentManager := NewTorrentManager(downloadDir)
+	if err := torrentManager.SetOutputDirectory(downloadDir); err != nil {
+		log.Printf("[Torrent] Could not apply configured download folder: %v", err)
+	}
 
-	downloads := NewDownloadManager(defaultDownloadDirectory())
+	downloads := NewDownloadManager(downloadDir)
 	server := &UIServer{
 		profileMgr:    pm,
 		downloads:     downloads,

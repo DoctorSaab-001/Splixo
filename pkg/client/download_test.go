@@ -2078,8 +2078,26 @@ func TestDownloadManagerCancelPreservesPartialFileForResume(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 2 {
-		t.Fatalf("saved resume files = %v, want partial file and checkpoint", entries)
+	hasPart := false
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".part") {
+			hasPart = true
+			break
+		}
+	}
+	resumeEntries, err := os.ReadDir(manager.resumeDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hasCheckpoint := false
+	for _, e := range resumeEntries {
+		if strings.HasSuffix(e.Name(), ".json") {
+			hasCheckpoint = true
+			break
+		}
+	}
+	if !hasPart || !hasCheckpoint {
+		t.Fatalf("saved resume files: output=%v resumeDir=%v, want partial file and checkpoint", entries, resumeEntries)
 	}
 	if err := manager.Close(); err != nil {
 		t.Fatalf("close manager: %v", err)

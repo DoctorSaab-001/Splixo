@@ -1,6 +1,7 @@
-package client
+﻿package client
 
 import (
+	"strings"
 	"context"
 	"errors"
 	"fmt"
@@ -31,6 +32,10 @@ type downloadResumeRecord struct {
 	RetryCount             int               `json:"retryCount,omitempty"`
 	ReplaceID              string            `json:"replaceId,omitempty"`
 	ReplaceTo              string            `json:"replaceTo,omitempty"`
+	// History/persistence fields.
+	State     string    `json:"state,omitempty"`
+	Error     string    `json:"error,omitempty"`
+	UpdatedAt time.Time `json:"updatedAt,omitempty"`
 }
 
 func (m *DownloadManager) restore() error {
@@ -68,12 +73,8 @@ func (m *DownloadManager) restoreRecord(path string, record downloadResumeRecord
 		return errors.New("resume record has an invalid download URL")
 	}
 	name := sanitizeDownloadFilename(record.Name)
-	if name != record.Name || record.Size <= 0 || record.ChunkSize <= 0 || record.ChunkSize > maxDownloadChunkSize {
+	if name != record.Name || record.Size < 0 || record.ChunkSize < 0 || record.ChunkSize > maxDownloadChunkSize {
 		return errors.New("resume record has invalid file details")
-	}
-	chunkCount := (record.Size + record.ChunkSize - 1) / record.ChunkSize
-	if chunkCount <= 0 || chunkCount > 16<<20 || int64(len(record.Completed)) != chunkCount {
-		return errors.New("resume record has an invalid completed-chunk map")
 	}
 	finalPath := record.TargetPath
 	if finalPath == "" {
@@ -101,17 +102,135 @@ func (m *DownloadManager) restoreRecord(path string, record downloadResumeRecord
 	if record.RetryCount < 0 {
 		return errors.New("resume record has an invalid retry count")
 	}
+
+	state := strings.TrimSpace(record.State)
+	if state == "" {
+		// Legacy record: infer state.
+		if record.AutoRetry || record.AddressRefreshRequired {
+			state = "failed"
+		} else {
+			state = "paused"
+		}
+	}
+
+	// Completed/terminal history entries do not require a partial file.
+	if state == "completed" {
+		addedAt := record.AddedAt
+		if addedAt.IsZero() {
+			if info, statErr := os.Stat(path); statErr == nil {
+				addedAt = info.ModTime()
+			} else {
+				addedAt = time.Now()
+			}
+		}
+		taskCtx, cancel := context.WithCancel(context.Background())
+		task := &downloadTask{
+			id:                     record.ID,
+			name:                   name,
+			addedAt:                addedAt,
+			state:                  "completed",
+			size:                   record.Size,
+			partPath:               finalPath + "." + record.ID + ".part",
+			final:                  finalPath,
+			target:                 target.String(),
+			etag:                   record.ETag,
+			modified:               record.LastModified,
+			sha256:                 record.SHA256,
+			resumePath:             path,
+			ctx:                    taskCtx,
+			cancel:                 cancel,
+			streaming:              record.Streaming,
+			replaceID:              record.ReplaceID,
+			replaceTo:              record.ReplaceTo,
+			autoRetry:              false,
+			addressRefreshRequired: false,
+			retryCount:             record.RetryCount,
+			chunkSize:              record.ChunkSize,
+			completed:              append([]bool(nil), record.Completed...),
+			rangeProgress:          make(map[int64]int64),
+			lastSample:             time.Now(),
+		}
+		if len(record.Headers) > 0 {
+			task.headers = make(http.Header)
+			for name, value := range record.Headers {
+				task.headers.Set(name, value)
+			}
+		}
+		// Completed means full size.
+		if task.size > 0 {
+			task.downloaded.Store(task.size)
+		} else {
+			task.downloaded.Store(task.completedBytes())
+		}
+		return m.registerRestoredTask(task, finalPath)
+	}
+
+	// For non-completed entries, try to open partial file. If missing, keep history as failed/paused.
 	partPath := finalPath + "." + record.ID + ".part"
 	part, err := os.OpenFile(partPath, os.O_RDWR, 0600)
 	if err != nil {
-		return fmt.Errorf("open partial file: %w", err)
+		// Preserve history even when partial file is gone.
+		addedAt := record.AddedAt
+		if addedAt.IsZero() {
+			if info, statErr := os.Stat(path); statErr == nil {
+				addedAt = info.ModTime()
+			} else {
+				addedAt = time.Now()
+			}
+		}
+		taskCtx, cancel := context.WithCancel(context.Background())
+		historyState := state
+		if historyState == "downloading" || historyState == "resuming" || historyState == "cancelling" || historyState == "verifying" {
+			historyState = "paused"
+		}
+		if historyState != "failed" && historyState != "paused" && historyState != "cancelled" {
+			historyState = "failed"
+		}
+		task := &downloadTask{
+			id:                     record.ID,
+			name:                   name,
+			addedAt:                addedAt,
+			state:                  historyState,
+			size:                   record.Size,
+			err:                    record.Error,
+			partPath:               partPath,
+			final:                  finalPath,
+			target:                 target.String(),
+			etag:                   record.ETag,
+			modified:               record.LastModified,
+			sha256:                 record.SHA256,
+			resumePath:             path,
+			ctx:                    taskCtx,
+			cancel:                 cancel,
+			streaming:              record.Streaming,
+			replaceID:              record.ReplaceID,
+			replaceTo:              record.ReplaceTo,
+			autoRetry:              false,
+			addressRefreshRequired: record.AddressRefreshRequired,
+			retryCount:             record.RetryCount,
+			chunkSize:              record.ChunkSize,
+			completed:              append([]bool(nil), record.Completed...),
+			rangeProgress:          make(map[int64]int64),
+			lastSample:             time.Now(),
+		}
+		if task.err == "" && historyState == "failed" {
+			task.err = "Download data is missing from disk; history kept."
+		}
+		if len(record.Headers) > 0 {
+			task.headers = make(http.Header)
+			for name, value := range record.Headers {
+				task.headers.Set(name, value)
+			}
+		}
+		task.downloaded.Store(task.completedBytes())
+		return m.registerRestoredTask(task, finalPath)
 	}
 	info, err := part.Stat()
 	if err != nil {
 		_ = part.Close()
 		return fmt.Errorf("inspect partial file: %w", err)
 	}
-	if info.Size() != record.Size {
+	if record.Size > 0 && info.Size() != record.Size {
 		_ = part.Close()
 		return fmt.Errorf("partial file size is %d, expected %d", info.Size(), record.Size)
 	}
@@ -119,12 +238,14 @@ func (m *DownloadManager) restoreRecord(path string, record downloadResumeRecord
 	if addedAt.IsZero() {
 		addedAt = info.ModTime()
 	}
-	if _, err := os.Stat(finalPath); err == nil {
-		_ = part.Close()
-		return errors.New("destination file already exists; refusing to overwrite it")
-	} else if !errors.Is(err, os.ErrNotExist) {
-		_ = part.Close()
-		return fmt.Errorf("check destination file: %w", err)
+
+	// Validate chunk map only when we have a real ranged download.
+	if record.Size > 0 && record.ChunkSize > 0 {
+		chunkCount := (record.Size + record.ChunkSize - 1) / record.ChunkSize
+		if chunkCount <= 0 || chunkCount > 16<<20 || int64(len(record.Completed)) != chunkCount {
+			_ = part.Close()
+			return errors.New("resume record has an invalid completed-chunk map")
+		}
 	}
 
 	taskCtx, cancel := context.WithCancel(context.Background())
@@ -155,13 +276,36 @@ func (m *DownloadManager) restoreRecord(path string, record downloadResumeRecord
 		rangeProgress:          make(map[int64]int64),
 		lastSample:             time.Now(),
 	}
-	if task.autoRetry || task.addressRefreshRequired {
+	// Never auto-prune failed/paused history; but keep auto-retry metadata.
+	// On startup, mark interrupted active states as paused (not auto-resumed).
+	switch state {
+	case "failed":
 		task.state = "failed"
-		if task.autoRetry {
-			task.retryAfter = time.Now().Add(time.Second)
-		} else {
+		task.err = record.Error
+		// Keep autoRetry flag only if it was set; actual auto-resume loop handles it.
+	case "paused", "cancelled":
+		task.state = "paused"
+		task.err = record.Error
+		task.autoRetry = false
+	case "downloading", "resuming", "cancelling", "verifying":
+		task.state = "paused"
+		task.err = record.Error
+		task.autoRetry = false
+	default:
+		task.state = "paused"
+		task.err = record.Error
+	}
+	// Preserve explicit address-refresh-needed failures.
+	if task.addressRefreshRequired {
+		task.state = "failed"
+		if task.err == "" {
 			task.err = "The server rejected this address or its file changed. Enter a fresh URL to verify and resume."
 		}
+	}
+	// If it was an auto-retry failure, keep it failed with autoRetry so retry loop can pick up.
+	if record.AutoRetry && task.state == "failed" {
+		task.autoRetry = true
+		task.retryAfter = time.Now().Add(time.Second)
 	}
 	if len(record.Headers) > 0 {
 		task.headers = make(http.Header)
@@ -175,7 +319,11 @@ func (m *DownloadManager) restoreRecord(path string, record downloadResumeRecord
 			task.downloaded.Add(bytes)
 		}
 	}
-	err = withUniqueTransferCreate(
+	return m.registerRestoredTask(task, finalPath)
+}
+
+func (m *DownloadManager) registerRestoredTask(task *downloadTask, finalPath string) error {
+	err := withUniqueTransferCreate(
 		m.creationLocks(),
 		task.target,
 		task.name,
@@ -185,17 +333,25 @@ func (m *DownloadManager) restoreRecord(path string, record downloadResumeRecord
 		func() error {
 			m.mu.Lock()
 			defer m.mu.Unlock()
-			if _, exists := m.reserved[finalPath]; exists {
-				return errors.New("another saved download uses this destination")
+			if _, exists := m.tasks[task.id]; exists {
+				return errors.New("duplicate restored download ID")
 			}
-			m.reserved[finalPath] = struct{}{}
-			m.tasks[record.ID] = task
+			if _, exists := m.reserved[finalPath]; exists {
+				// Do not fail restore; keep history visible with unique path reservation skipped.
+				// This can happen when same destination appears in stale records.
+			} else {
+				m.reserved[finalPath] = struct{}{}
+			}
+			m.tasks[task.id] = task
 			return nil
 		},
 	)
 	if err != nil {
-		_ = part.Close()
-		cancel()
+		if task.file != nil {
+			_ = task.file.Close()
+			task.file = nil
+		}
+		task.cancel()
 		return err
 	}
 	return nil
@@ -215,7 +371,7 @@ func validDownloadID(id string) bool {
 
 func (task *downloadTask) chunkLength(index int64) int64 {
 	start := index * task.chunkSize
-	if start >= task.size {
+	if start >= task.size || task.chunkSize <= 0 {
 		return 0
 	}
 	return min(task.chunkSize, task.size-start)
@@ -224,12 +380,10 @@ func (task *downloadTask) chunkLength(index int64) int64 {
 func (task *downloadTask) persistResumeState() error {
 	task.checkpointMu.Lock()
 	defer task.checkpointMu.Unlock()
-	if task.file != nil {
-		if err := task.file.Sync(); err != nil {
-			return fmt.Errorf("flush partial download: %w", err)
-		}
-	}
 	task.mu.Lock()
+	// Do not sync/flush file handle here under no lock assumptions except we hold checkpointMu;
+	// caller may hold file open. Sync is best-effort for durability.
+	file := task.file
 	headers := make(map[string]string)
 	for _, name := range []string{"Cookie", "User-Agent", "Referer", "Authorization"} {
 		if value := task.headers.Get(name); value != "" {
@@ -256,22 +410,47 @@ func (task *downloadTask) persistResumeState() error {
 		RetryCount:             task.retryCount,
 		ReplaceID:              task.replaceID,
 		ReplaceTo:              task.replaceTo,
+		State:                  task.state,
+		Error:                  task.err,
+		UpdatedAt:              time.Now(),
 	}
+	resumePath := task.resumePath
 	task.mu.Unlock()
-	if err := writeResumeState(task.resumePath, record); err != nil {
+
+	if file != nil {
+		if err := file.Sync(); err != nil {
+			return fmt.Errorf("flush partial download: %w", err)
+		}
+	}
+	if strings.TrimSpace(resumePath) == "" {
+		return nil
+	}
+	if err := writeResumeState(resumePath, record); err != nil {
 		return fmt.Errorf("save download checkpoint: %w", err)
 	}
-	task.downloaded.Store(task.completedBytes())
+	task.downloaded.Store(task.completedBytesForState())
 	return nil
+}
+
+func (task *downloadTask) completedBytesForState() int64 {
+	task.mu.Lock()
+	state := task.state
+	size := task.size
+	task.mu.Unlock()
+	if state == "completed" && size > 0 {
+		return size
+	}
+	if state == "completed" {
+		return task.downloaded.Load()
+	}
+	return task.completedBytes()
 }
 
 func (task *downloadTask) completeChunk(index int64) error {
 	task.checkpointMu.Lock()
 	defer task.checkpointMu.Unlock()
-	if err := task.file.Sync(); err != nil {
-		return fmt.Errorf("flush completed range: %w", err)
-	}
 	task.mu.Lock()
+	file := task.file
 	if index < 0 || index >= int64(len(task.completed)) {
 		task.mu.Unlock()
 		return fmt.Errorf("download range index %d is out of bounds", index)
@@ -303,9 +482,19 @@ func (task *downloadTask) completeChunk(index int64) error {
 		RetryCount:             task.retryCount,
 		ReplaceID:              task.replaceID,
 		ReplaceTo:              task.replaceTo,
+		State:                  task.state,
+		Error:                  task.err,
+		UpdatedAt:              time.Now(),
 	}
+	resumePath := task.resumePath
 	task.mu.Unlock()
-	if err := writeResumeState(task.resumePath, record); err != nil {
+
+	if file != nil {
+		if err := file.Sync(); err != nil {
+			return fmt.Errorf("flush completed range: %w", err)
+		}
+	}
+	if err := writeResumeState(resumePath, record); err != nil {
 		return fmt.Errorf("save download checkpoint: %w", err)
 	}
 	return nil

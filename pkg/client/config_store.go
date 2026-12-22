@@ -1,8 +1,10 @@
-package client
+﻿package client
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -39,6 +41,11 @@ type GameServerRecord struct {
 // gameServerHistoryCap bounds the retained endpoints per game.
 const gameServerHistoryCap = 8
 
+const (
+	browserDuplicateActionDownloadAnyway = "download_anyway"
+	browserDuplicateActionCancel         = "cancel"
+)
+
 // ConfigStore manages reading and writing UserConfig to disk atomically.
 type ConfigStore struct {
 	mu       sync.RWMutex
@@ -50,13 +57,17 @@ type ConfigStore struct {
 func NewConfigStore(customPath string) *ConfigStore {
 	path := customPath
 	if path == "" {
-		appData := os.Getenv("APPDATA")
-		if appData == "" {
-			home, _ := os.UserHomeDir()
-			appData = filepath.Join(home, ".config")
+		stateDir, err := ensureSplixoStateDir()
+		if err != nil {
+			// Fallback to legacy resolution.
+			appData := os.Getenv("APPDATA")
+			if appData == "" {
+				home, _ := os.UserHomeDir()
+				appData = filepath.Join(home, ".config")
+			}
+			stateDir = filepath.Join(appData, "Splixo")
 		}
-		guardFilesystemPath(appData)
-		path = resolveConfigPath(appData)
+		path = resolveConfigPath(stateDir)
 	} else {
 		guardFilesystemPath(path)
 	}
@@ -80,13 +91,71 @@ func NewConfigStore(customPath string) *ConfigStore {
 	return cs
 }
 
-func resolveConfigPath(appData string) string {
-	dir := filepath.Join(appData, "Splixo")
-	path := filepath.Join(dir, "user_config.json")
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return filepath.Join(appData, "user_config.json")
+func resolveConfigPath(stateDir string) string {
+	path := filepath.Join(stateDir, "user_config.json")
+	if err := os.MkdirAll(stateDir, 0700); err != nil {
+		return filepath.Join(os.TempDir(), "splixo_user_config.json")
 	}
+	migrateLegacyConfig(path)
 	return path
+}
+
+func migrateLegacyConfig(targetPath string) {
+	if _, err := os.Stat(targetPath); err == nil {
+		return
+	}
+	for _, candidate := range legacyConfigCandidates(targetPath) {
+		data, err := os.ReadFile(candidate)
+		if err != nil || len(data) == 0 {
+			continue
+		}
+		// Validate JSON before migrating.
+		var cfg UserConfig
+		if json.Unmarshal(data, &cfg) != nil {
+			continue
+		}
+		if err := atomicWriteFile(targetPath, data, 0600); err != nil {
+			log.Printf("[Config] Could not migrate legacy config %q: %v", candidate, err)
+			continue
+		}
+		log.Printf("[Config] Migrated legacy config from %q to %q", candidate, targetPath)
+		return
+	}
+}
+
+func legacyConfigCandidates(targetPath string) []string {
+	seen := map[string]struct{}{filepath.Clean(targetPath): {}}
+	var out []string
+	add := func(path string) {
+		path = filepath.Clean(strings.TrimSpace(path))
+		if path == "" {
+			return
+		}
+		if _, ok := seen[path]; ok {
+			return
+		}
+		seen[path] = struct{}{}
+		out = append(out, path)
+	}
+
+	// Old APPDATA/Ethify location.
+	if appData := strings.TrimSpace(os.Getenv("APPDATA")); appData != "" {
+		add(filepath.Join(appData, "Ethify", "user_config.json"))
+		add(filepath.Join(appData, "Splixo", "user_config.json"))
+	}
+	// Old working-dir locations (repo/dev runs).
+	add(filepath.Join("D:", string(os.PathSeparator), "Splixo", "user_config.json"))
+	add(filepath.Join("D:", string(os.PathSeparator), "Splixo", "bin", "user_config.json"))
+	// LocalAppData variants.
+	if local := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); local != "" {
+		add(filepath.Join(local, "Splixo", "user_config.json"))
+		add(filepath.Join(local, "Ethify", "user_config.json"))
+	}
+	// Legacy fallback next to APPDATA root.
+	if appData := strings.TrimSpace(os.Getenv("APPDATA")); appData != "" {
+		add(filepath.Join(appData, "user_config.json"))
+	}
+	return out
 }
 
 func (cs *ConfigStore) load() {
@@ -98,18 +167,30 @@ func (cs *ConfigStore) load() {
 		return
 	}
 	_ = json.Unmarshal(data, &cs.config)
+	if cs.config.AdapterRateCaps == nil {
+		cs.config.AdapterRateCaps = make(map[int]uint64)
+	}
+	if cs.config.CustomGames == nil {
+		cs.config.CustomGames = make([]profiles.GameDefinition, 0)
+	}
+	if cs.config.Tweaks == nil {
+		cs.config.Tweaks = map[string]bool{}
+	}
 }
 
 // Save writes current config to disk.
 func (cs *ConfigStore) Save() error {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
+	return cs.saveLocked()
+}
 
+func (cs *ConfigStore) saveLocked() error {
 	data, err := json.MarshalIndent(cs.config, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(cs.filePath, data, 0644)
+	return atomicWriteFile(cs.filePath, data, 0600)
 }
 
 // Get returns a copy of current UserConfig.
@@ -120,6 +201,16 @@ func (cs *ConfigStore) Get() UserConfig {
 	config.AdapterRateCaps = make(map[int]uint64, len(cs.config.AdapterRateCaps))
 	for index, limit := range cs.config.AdapterRateCaps {
 		config.AdapterRateCaps[index] = limit
+	}
+	if config.CustomGames != nil {
+		config.CustomGames = append([]profiles.GameDefinition(nil), config.CustomGames...)
+	}
+	if config.Tweaks != nil {
+		tweaks := make(map[string]bool, len(config.Tweaks))
+		for k, v := range config.Tweaks {
+			tweaks[k] = v
+		}
+		config.Tweaks = tweaks
 	}
 	return config
 }
@@ -156,13 +247,12 @@ func (cs *ConfigStore) SetDownloadDirectory(directory string) error {
 	cs.mu.Lock()
 	previous := cs.config.DownloadDirectory
 	cs.config.DownloadDirectory = directory
-	cs.mu.Unlock()
-	if err := cs.Save(); err != nil {
-		cs.mu.Lock()
+	if err := cs.saveLocked(); err != nil {
 		cs.config.DownloadDirectory = previous
 		cs.mu.Unlock()
 		return fmt.Errorf("save download location: %w", err)
 	}
+	cs.mu.Unlock()
 	return nil
 }
 
@@ -170,8 +260,8 @@ func (cs *ConfigStore) SetDownloadDirectory(directory string) error {
 func (cs *ConfigStore) SetNickname(nick string) {
 	cs.mu.Lock()
 	cs.config.Nickname = nick
+	_ = cs.saveLocked()
 	cs.mu.Unlock()
-	_ = cs.Save()
 }
 
 // AddCustomGame adds a custom game and persists to disk.
@@ -189,8 +279,8 @@ func (cs *ConfigStore) AddCustomGame(game profiles.GameDefinition) {
 	if !found {
 		cs.config.CustomGames = append(cs.config.CustomGames, game)
 	}
+	_ = cs.saveLocked()
 	cs.mu.Unlock()
-	_ = cs.Save()
 }
 
 // SetSelections persists the last selected game id.
@@ -199,8 +289,8 @@ func (cs *ConfigStore) SetSelections(gameID string) {
 	if gameID != "" {
 		cs.config.LastSelectedGame = gameID
 	}
+	_ = cs.saveLocked()
 	cs.mu.Unlock()
-	_ = cs.Save()
 }
 
 // SetTweaks updates system tweak flags and persists to disk.
@@ -212,30 +302,42 @@ func (cs *ConfigStore) SetTweaks(tweaks map[string]bool) {
 	for k, v := range tweaks {
 		cs.config.Tweaks[k] = v
 	}
+	_ = cs.saveLocked()
 	cs.mu.Unlock()
-	_ = cs.Save()
 }
 
 // RememberedDuplicateAction returns the persisted browser/manual duplicate choice.
 func (cs *ConfigStore) RememberedDuplicateAction() string {
 	cs.mu.RLock()
 	defer cs.mu.RUnlock()
-	return strings.TrimSpace(cs.config.RememberedDuplicateAction)
+	switch cs.config.RememberedDuplicateAction {
+	case browserDuplicateActionDownloadAnyway, browserDuplicateActionCancel:
+		return cs.config.RememberedDuplicateAction
+	default:
+		return ""
+	}
 }
 
-// SetRememberedDuplicateAction persists the duplicate choice ("" clears it).
+// SetRememberedDuplicateAction persists or clears the browser/manual duplicate choice.
 func (cs *ConfigStore) SetRememberedDuplicateAction(action string) error {
 	action = strings.TrimSpace(action)
 	switch action {
-	case "", "AddCopy", "Overwrite", "ResumeOrShowComplete":
+	case "", browserDuplicateActionDownloadAnyway, browserDuplicateActionCancel:
 	default:
 		return fmt.Errorf("invalid duplicate action %q", action)
 	}
 	cs.mu.Lock()
 	cs.config.RememberedDuplicateAction = action
+	err := cs.saveLocked()
 	cs.mu.Unlock()
-	return cs.Save()
+	if err != nil {
+		return fmt.Errorf("save duplicate action preference: %w", err)
+	}
+	return nil
 }
+
+var _ = errors.New // keep errors import if future edits need it
+
 
 // RecordGameServer stores one measured game-server endpoint for a game, most
 // recent first, capped per game. Only real measurements belong here: callers
@@ -272,8 +374,8 @@ func (cs *ConfigStore) RecordGameServer(gameID string, rec GameServerRecord) {
 		list = append(list, existing)
 	}
 	cs.config.GameServers[gameID] = list
+	_ = cs.saveLocked()
 	cs.mu.Unlock()
-	_ = cs.Save()
 }
 
 // GameServersFor returns a copy of the persisted game-server history for a game.

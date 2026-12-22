@@ -44,13 +44,25 @@ func (u *UIServer) handleDownloadLocation(w http.ResponseWriter, r *http.Request
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		rollback := func(cause error) {
+			_ = u.configStore.SetDownloadDirectory(previous)
+			if u.torrents != nil {
+				_ = u.torrents.SetOutputDirectory(previous)
+			}
+			if u.downloads != nil {
+				_ = u.downloads.SetOutputDirectory(previous)
+			}
+			writeJSONError(w, http.StatusInternalServerError, cause.Error())
+		}
 		if u.torrents != nil {
 			if err := u.torrents.SetOutputDirectory(request.Directory); err != nil {
-				if rollbackErr := u.configStore.SetDownloadDirectory(previous); rollbackErr != nil {
-					writeJSONError(w, http.StatusInternalServerError, err.Error()+"; restore saved download location: "+rollbackErr.Error())
-					return
-				}
-				writeJSONError(w, http.StatusInternalServerError, err.Error())
+				rollback(err)
+				return
+			}
+		}
+		if u.downloads != nil {
+			if err := u.downloads.SetOutputDirectory(request.Directory); err != nil {
+				rollback(err)
 				return
 			}
 		}

@@ -1,6 +1,7 @@
 package client
 
 import (
+	"runtime"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -306,10 +307,17 @@ func NewDownloadManager(outputDir string) *DownloadManager {
 	for _, task := range manager.tasks {
 		task.mu.Lock()
 		autoRetry := task.autoRetry
+		state := task.state
 		task.mu.Unlock()
+		// Persist normalized restored state (e.g. interrupted downloading -> paused) so history survives restart.
+		if state != "" {
+			if err := task.persistResumeState(); err != nil {
+				log.Printf("[Downloads] Could not persist restored state for %s: %s", task.id, redactDiagnosticText(err.Error()))
+			}
+		}
 		if autoRetry {
 			manager.startRetryLoop()
-			break
+			// don't break; we still want to persist others above
 		}
 	}
 	return manager
@@ -323,6 +331,29 @@ func (m *DownloadManager) routeHealthStore() *downloadRouteHealth {
 	}
 	return m.routeHealth
 }
+
+func (m *DownloadManager) SetOutputDirectory(outputDir string) error {
+	outputDir = strings.TrimSpace(outputDir)
+	if outputDir == "" {
+		return errors.New("choose a download folder")
+	}
+	abs, err := filepath.Abs(outputDir)
+	if err != nil {
+		return fmt.Errorf("resolve download folder: %w", err)
+	}
+	guardFilesystemPath(abs)
+	if err := os.MkdirAll(abs, 0755); err != nil {
+		return fmt.Errorf("create download folder: %w", err)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return errors.New("download manager is closed")
+	}
+	m.outputDir = filepath.Clean(abs)
+	return nil
+}
+
 
 func (health *downloadRouteHealth) failure(target *url.URL, network DownloadNetwork, now time.Time) (error, bool) {
 	if health == nil || target == nil {
@@ -2599,11 +2630,7 @@ func (m *DownloadManager) finish(task *downloadTask, state string, err error) {
 		task.file = nil
 		task.mu.Unlock()
 	}
-	if state == "completed" {
-		if removeErr := task.removeResumeState(); removeErr != nil {
-			log.Printf("[Downloads] Completed %q but could not remove its checkpoint: %s", redactDiagnosticText(task.name), redactDiagnosticText(removeErr.Error()))
-		}
-	} else if !task.streaming {
+	if state != "completed" && !task.streaming {
 		task.downloaded.Store(task.completedBytes())
 	}
 	task.mu.Lock()
@@ -2620,9 +2647,15 @@ func (m *DownloadManager) finish(task *downloadTask, state string, err error) {
 	}
 	if err != nil {
 		task.err = userFacingDownloadError(err)
+	} else if state == "completed" {
+		task.err = ""
+		task.addressRefreshRequired = false
+		task.autoRetry = false
 	}
 	task.mu.Unlock()
-	if state != "completed" && task.resumePath != "" {
+	// Persist terminal/paused states atomically (including completed) so history survives restart.
+	// Never auto-prune completed/failed entries, even if the target file is missing later.
+	if task.resumePath != "" {
 		if persistErr := task.persistResumeState(); persistErr != nil {
 			log.Printf("[Downloads] Could not save recovery state for %q: %s", redactDiagnosticText(task.name), redactDiagnosticText(persistErr.Error()))
 		}
@@ -3107,10 +3140,28 @@ func (m *DownloadManager) Close() error {
 	var closeErrors []error
 	for _, task := range tasks {
 		task.mu.Lock()
+		// Mark interrupted active tasks as paused for clean restart history.
+		if task.state == "cancelling" || task.state == "downloading" || task.state == "resuming" || task.state == "verifying" {
+			task.state = "paused"
+			if task.err == "" {
+				task.err = "Splixo was closed before the transfer finished."
+			}
+			task.autoRetry = false
+			task.addressRefreshRequired = false
+		}
+		task.mu.Unlock()
 		if task.file != nil {
 			if err := task.file.Sync(); err != nil {
 				closeErrors = append(closeErrors, fmt.Errorf("flush %q: %w", task.name, err))
 			}
+		}
+		if task.resumePath != "" {
+			if err := task.persistResumeState(); err != nil {
+				closeErrors = append(closeErrors, fmt.Errorf("save state %q: %w", task.name, err))
+			}
+		}
+		task.mu.Lock()
+		if task.file != nil {
 			if err := task.file.Close(); err != nil {
 				closeErrors = append(closeErrors, fmt.Errorf("close %q: %w", task.name, err))
 			}
@@ -3195,10 +3246,27 @@ func (task *downloadTask) snapshot() DownloadSnapshot {
 }
 
 func defaultDownloadDirectory() string {
-	if home, err := os.UserHomeDir(); err == nil {
+	// Prefer D:\Downloads when D: exists and no configured path is set.
+	// Skip this preference under the test filesystem guard so tests remain isolated.
+	if runtime.GOOS == "windows" && filesystemPathGuard == nil {
+		for _, root := range []string{`D:\`, `D:/`} {
+			if info, err := os.Stat(root); err == nil && info.IsDir() {
+				dir := filepath.Join(`D:\`, "Downloads")
+				if err := os.MkdirAll(dir, 0755); err == nil {
+					return dir
+				}
+				// If D:\Downloads can't be created, still prefer a D:\Splixo Downloads fallback.
+				fallback := filepath.Join(`D:\`, "Splixo Downloads")
+				if mkErr := os.MkdirAll(fallback, 0755); mkErr == nil {
+					return fallback
+				}
+			}
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
 		return filepath.Join(home, "Downloads")
 	}
-	if current, err := user.Current(); err == nil && current.HomeDir != "" {
+	if current, err := user.Current(); err == nil && strings.TrimSpace(current.HomeDir) != "" {
 		return filepath.Join(current.HomeDir, "Downloads")
 	}
 	return filepath.Join(os.TempDir(), "Splixo Downloads")

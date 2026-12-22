@@ -545,12 +545,14 @@ func (task *torrentTask) finish(state string, err error) {
 	task.uploadSpeedBps = 0
 	if err != nil {
 		task.err = err.Error()
+	} else if state == "completed" {
+		task.err = ""
 	}
 	task.mu.Unlock()
-	if state == "completed" {
-		if err := task.removeResumeState(); err != nil {
-			log.Printf("[Torrent] Completed %q but could not remove its resume data: %v", task.name, err)
-		}
+	// Persist terminal/paused states atomically so history survives restart.
+	// Never auto-prune completed/failed entries, even if target files are missing later.
+	if persistErr := task.persistRecord(); persistErr != nil {
+		log.Printf("[Torrent] Could not persist state for %q: %v", task.name, persistErr)
 	}
 }
 
@@ -736,9 +738,11 @@ func (m *TorrentManager) Close() error {
 
 	for _, task := range tasks {
 		task.mu.Lock()
-		if task.state == "metadata" || task.state == "downloading" {
+		if task.state == "metadata" || task.state == "downloading" || task.state == "resuming" {
 			task.state = "cancelling"
-			task.cancel()
+			if task.cancel != nil {
+				task.cancel()
+			}
 		}
 		task.mu.Unlock()
 	}
@@ -747,10 +751,21 @@ func (m *TorrentManager) Close() error {
 	var closeErrors []error
 	for _, task := range tasks {
 		task.mu.Lock()
-		if task.state == "failed" && task.err != "" {
-			closeErrors = append(closeErrors, fmt.Errorf("torrent %q: %s", task.name, task.err))
+		if task.state == "cancelling" || task.state == "metadata" || task.state == "downloading" || task.state == "resuming" {
+			task.state = "paused"
+			if task.err == "" {
+				task.err = "Splixo was closed before the transfer finished."
+			}
 		}
+		state := task.state
+		name := task.name
 		task.mu.Unlock()
+		if err := task.persistRecord(); err != nil {
+			closeErrors = append(closeErrors, fmt.Errorf("save torrent state %q: %w", name, err))
+		}
+		if state == "failed" && task.err != "" {
+			// not a close error; keep history
+		}
 	}
 	return errors.Join(closeErrors...)
 }

@@ -131,20 +131,11 @@
                 <!-- Brand Logo + Title -->
                 <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
                     <Grid Width="34" Height="34" Margin="0,0,11,0">
-                        <Path Data="M17,1.5 L30.4,9.2 L30.4,24.8 L17,32.5 L3.6,24.8 L3.6,9.2 Z"
-                              Stroke="#00E5FF"
-                              StrokeThickness="2"
-                              Fill="#0A2533">
-                            <Path.Effect>
-                                <DropShadowEffect Color="#00E5FF" BlurRadius="12" ShadowDepth="0" Opacity="0.45"/>
-                            </Path.Effect>
-                        </Path>
-                        <Path Data="M21.5,11.5 L14,11.5 L11.5,14.5 L14,17 L20,17 L22.5,19.5 L20,22.5 L12.5,22.5"
-                              Stroke="#62EEFF"
-                              StrokeThickness="2.3"
-                              StrokeStartLineCap="Round"
-                              StrokeEndLineCap="Round"
-                              StrokeLineJoin="Round"/>
+                        <Image x:Name="BrandLogoImage"
+                               Width="34"
+                               Height="34"
+                               Margin="0,0,11,0"
+                               Stretch="Uniform"/>
                     </Grid>
                     <StackPanel VerticalAlignment="Center">
                         <TextBlock Text="SPLIXO"
@@ -1136,6 +1127,53 @@
                             </Border>
                         </Grid>
 
+                        <!-- Default Download Folder Card -->
+                        <Border Background="{StaticResource CardRowBrush}"
+                                BorderBrush="{StaticResource CardBorderBrush}"
+                                BorderThickness="1"
+                                CornerRadius="10"
+                                Padding="18"
+                                Margin="0,0,0,14">
+                            <StackPanel>
+                                <TextBlock Text="Default Download Folder" FontSize="15" FontWeight="SemiBold"/>
+                                <TextBlock Text="New HTTP, browser-catcher, and torrent downloads use this folder when no per-download path is chosen."
+                                           FontSize="12.5"
+                                           Foreground="{StaticResource MutedBrush}"
+                                           TextWrapping="Wrap"
+                                           Margin="0,4,0,10"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox x:Name="DefaultDownloadFolderTextBox"
+                                             IsReadOnly="True"
+                                             VerticalContentAlignment="Center"
+                                             MinHeight="34"
+                                             Margin="0,0,10,0"
+                                             Text="Loading..." />
+                                    <Button x:Name="BrowseDownloadFolderButton"
+                                            Grid.Column="1"
+                                            Content="Browse..."
+                                            MinWidth="96"
+                                            Margin="0,0,8,0"
+                                            Click="BrowseDownloadFolder_Click"/>
+                                    <Button x:Name="OpenDownloadFolderButton"
+                                            Grid.Column="2"
+                                            Content="Open"
+                                            MinWidth="72"
+                                            Click="OpenDownloadFolder_Click"/>
+                                </Grid>
+                                <TextBlock x:Name="DownloadFolderStatusText"
+                                           FontSize="12"
+                                           Foreground="{StaticResource MutedBrush}"
+                                           TextWrapping="Wrap"
+                                           Margin="0,8,0,0"
+                                           Visibility="Collapsed"/>
+                            </StackPanel>
+                        </Border>
+
                         <!-- Browser Extension Card -->
                         <Border Background="{StaticResource CardRowBrush}"
                                 BorderBrush="{StaticResource CardBorderBrush}"
@@ -1207,6 +1245,80 @@
                                     </Button>
                                 </Grid>
                             </StackPanel>
+                        </Border>
+
+                        <!-- Windows Sign-In Card -->
+                        <Border Background="{StaticResource CardRowBrush}"
+                                BorderBrush="{StaticResource CardBorderBrush}"
+                                BorderThickness="1"
+                                CornerRadius="10"
+                                Padding="18"
+                                Margin="0,0,0,14">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Margin="0,0,18,0">
+                                    <TextBlock Text="Windows Sign-In" FontSize="15" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Launch Splixo automatically after you sign in to Windows. The setting applies to the current Windows account."
+                                               FontSize="12"
+                                               Foreground="{StaticResource MutedBrush}"
+                                               TextWrapping="Wrap"
+                                               Margin="0,4,0,0"/>
+                                </StackPanel>
+                                <CheckBox x:Name="AutoStartCheckBox"
+                                          Grid.Column="1"
+                                          Content="Start on Windows sign-in"
+                                          VerticalAlignment="Center"
+                                          Checked="AutoStart_Changed"
+                                          Unchecked="AutoStart_Changed"/>
+                            </Grid>
+                        </Border>
+
+                        <!-- Download Sounds Card -->
+                        <Border Background="{StaticResource CardRowBrush}"
+                                BorderBrush="{StaticResource CardBorderBrush}"
+                                BorderThickness="1"
+                                CornerRadius="10"
+                                Padding="18"
+                                Margin="0,0,0,14">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Margin="0,0,18,0">
+                                    <TextBlock Text="Download Sounds" FontSize="15" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Play subtle cues when a download starts, completes, or fails. Pausing, stopping, and cancelling stay silent."
+                                               FontSize="12"
+                                               Foreground="{StaticResource MutedBrush}"
+                                               TextWrapping="Wrap"
+                                               Margin="0,4,0,0"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <CheckBox x:Name="EnableDownloadSoundsCheckBox"
+                                              Content="Enable download sounds"
+                                              VerticalAlignment="Center"
+                                              Margin="0,0,14,0"
+                                              Checked="EnableDownloadSounds_Changed"
+                                              Unchecked="EnableDownloadSounds_Changed"/>
+                                    <Button Content="Test Start"
+                                            Style="{StaticResource SecondaryActionButton}"
+                                            IsEnabled="{Binding IsChecked, ElementName=EnableDownloadSoundsCheckBox}"
+                                            Click="TestStartSound_Click"
+                                            Margin="0,0,6,0"/>
+                                    <Button Content="Test Complete"
+                                            Style="{StaticResource SecondaryActionButton}"
+                                            IsEnabled="{Binding IsChecked, ElementName=EnableDownloadSoundsCheckBox}"
+                                            Click="TestCompleteSound_Click"
+                                            Margin="0,0,6,0"/>
+                                    <Button Content="Test Failure"
+                                            Style="{StaticResource SecondaryActionButton}"
+                                            IsEnabled="{Binding IsChecked, ElementName=EnableDownloadSoundsCheckBox}"
+                                            Click="TestFailureSound_Click"/>
+                                </StackPanel>
+                            </Grid>
                         </Border>
 
                         <!-- Recent Activity Card -->

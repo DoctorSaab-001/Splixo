@@ -57,6 +57,11 @@ public partial class MainWindow : Window
     private bool _restoringSelection;
     private bool _categoriesExpanded = true;
     private Forms.NotifyIcon? _trayIcon;
+    private readonly Dictionary<string, DownloadProgressWindow> _progressWindows = new(StringComparer.Ordinal);
+    private readonly DownloadSoundPlayer _sounds = new();
+    private readonly Dictionary<string, DateTime> _manualCancelRequests = new(StringComparer.Ordinal);
+    private bool _soundBaselineReady;
+    private bool _suppressAutoStartHandler;
 
     public ObservableCollection<AdapterViewModel> Adapters { get; } = [];
     public ObservableCollection<TransferViewModel> VisibleTransfers { get; } = [];
@@ -92,6 +97,12 @@ public partial class MainWindow : Window
         DataContext = this;
         WindowThemeHelper.ApplyDarkTitleBar(this);
         ShowProgressOnStartMenuItem.IsChecked = _preferences.ShowProgressWindowOnStart;
+        EnableDownloadSoundsCheckBox.IsChecked = _preferences.EnableDownloadSounds;
+        _sounds.Enabled = _preferences.EnableDownloadSounds;
+        _preferences.StartOnWindowsLogin = AutoStartHelper.IsEnabled();
+        _suppressAutoStartHandler = true;
+        AutoStartCheckBox.IsChecked = _preferences.StartOnWindowsLogin;
+        _suppressAutoStartHandler = false;
         _refreshTimer.Tick += async (_, _) => await RefreshAsync();
         InitializeTrayIcon();
     }
@@ -103,8 +114,30 @@ public partial class MainWindow : Window
         SetActiveNavigationButton(AllDownloadsNavButton);
         UpdateInspectorVisibility();
         await LoadRememberedDuplicateChoiceAsync();
+        await LoadDownloadLocationAsync();
         await RefreshAsync();
         _refreshTimer.Start();
+        _ = EnsureBackendReadyRefreshAsync();
+    }
+
+    private async Task EnsureBackendReadyRefreshAsync()
+    {
+        // If backend was still starting when window opened, retry until we get a successful transfer load.
+        for (var i = 0; i < 10; i++)
+        {
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(1));
+                if (!_loaded || _exiting) return;
+                await RefreshAsync();
+                if (_transferItems.Count > 0 || string.IsNullOrWhiteSpace(RouterError.Text))
+                    return;
+            }
+            catch
+            {
+                // keep retrying briefly
+            }
+        }
     }
 
     private void ApplyWindowIcon()
@@ -112,6 +145,10 @@ public partial class MainWindow : Window
         var iconPath = Path.Combine(AppContext.BaseDirectory, "icon.ico");
         if (File.Exists(iconPath))
             Icon = new BitmapImage(new Uri(iconPath, UriKind.Absolute));
+
+        var logoPath = Path.Combine(AppContext.BaseDirectory, "logo-mark.png");
+        if (File.Exists(logoPath) && FindName("BrandLogoImage") is System.Windows.Controls.Image brandLogo)
+            brandLogo.Source = new BitmapImage(new Uri(logoPath, UriKind.Absolute));
     }
 
     private void InitializeTrayIcon()
@@ -151,11 +188,19 @@ public partial class MainWindow : Window
     private void ExitApplication()
     {
         _exiting = true;
-        _trayIcon?.Dispose();
         _refreshTimer.Stop();
+        CloseProgressWindowsForExit();
+        _trayIcon?.Dispose();
         _api.Dispose();
         Close();
         System.Windows.Application.Current.Shutdown();
+    }
+
+    internal void CloseProgressWindowsForExit()
+    {
+        foreach (var window in _progressWindows.Values.ToArray())
+            window.ForceClose();
+        _progressWindows.Clear();
     }
 
     private async Task ToggleRouterFromTrayAsync()
@@ -185,6 +230,75 @@ public partial class MainWindow : Window
         {
             RouterError.Text = exception.Message;
             RouterError.Visibility = Visibility.Visible;
+        }
+    }
+
+    private async Task LoadDownloadLocationAsync()
+    {
+        try
+        {
+            var location = await _api.GetAsync<JsonElement>("api/download-location");
+            if (location.TryGetProperty("directory", out var dirElement))
+            {
+                var dir = dirElement.GetString() ?? "";
+                if (!string.IsNullOrWhiteSpace(dir))
+                    DefaultDownloadFolderTextBox.Text = dir;
+            }
+        }
+        catch (Exception ex)
+        {
+            if (DefaultDownloadFolderTextBox.Text == "Loading...")
+                DefaultDownloadFolderTextBox.Text = "Unavailable";
+            DownloadFolderStatusText.Text = "Could not load download folder: " + ex.Message;
+            DownloadFolderStatusText.Visibility = Visibility.Visible;
+        }
+    }
+
+    private async void BrowseDownloadFolder_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            using var dialog = new Forms.FolderBrowserDialog
+            {
+                Description = "Select the default folder for Splixo downloads",
+                UseDescriptionForTitle = true,
+                ShowNewFolderButton = true,
+                SelectedPath = Directory.Exists(DefaultDownloadFolderTextBox.Text) ? DefaultDownloadFolderTextBox.Text : ""
+            };
+            if (dialog.ShowDialog() != Forms.DialogResult.OK || string.IsNullOrWhiteSpace(dialog.SelectedPath))
+                return;
+
+            var selected = dialog.SelectedPath;
+            var response = await _api.PostAsync<JsonElement>("api/download-location", new { directory = selected });
+            var saved = response.TryGetProperty("directory", out var dirElement) ? (dirElement.GetString() ?? selected) : selected;
+            DefaultDownloadFolderTextBox.Text = saved;
+            DownloadFolderStatusText.Text = "Default download folder saved.";
+            DownloadFolderStatusText.Foreground = (Brush)FindResource("MutedBrush");
+            DownloadFolderStatusText.Visibility = Visibility.Visible;
+        }
+        catch (Exception ex)
+        {
+            ShowError("Could not save download folder: " + ex.Message);
+        }
+    }
+
+    private void OpenDownloadFolder_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var path = DefaultDownloadFolderTextBox.Text?.Trim();
+            if (string.IsNullOrWhiteSpace(path))
+                return;
+            Directory.CreateDirectory(path);
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = path,
+                UseShellExecute = true
+            });
+        }
+        catch (Exception ex)
+        {
+            ShowError("Could not open download folder: " + ex.Message);
         }
     }
 
@@ -342,6 +456,7 @@ public partial class MainWindow : Window
 
     private void UpdateTransfers(IReadOnlyCollection<DownloadSnapshot> downloads, IReadOnlyCollection<TorrentSnapshot> torrents)
     {
+        var suppressSounds = !_soundBaselineReady;
         var seen = new HashSet<string>();
         foreach (var item in downloads)
         {
@@ -353,12 +468,17 @@ public partial class MainWindow : Window
                 _transferItems.Add(key, viewModel);
                 viewModel.Update(item);
                 AddActivity(viewModel, "Added");
+                if (!suppressSounds)
+                    PlaySoundForNewTransfer(item.Id, item.State);
                 continue;
             }
-            var oldState = viewModel.DisplayState;
+            var previousState = viewModel.State;
+            var previousDisplayState = viewModel.DisplayState;
             viewModel.Update(item);
-            if (oldState != viewModel.DisplayState)
+            if (previousDisplayState != viewModel.DisplayState)
                 AddActivity(viewModel, $"State: {viewModel.DisplayState}");
+            if (!suppressSounds)
+                PlaySoundForTransition(item.Id, previousState, item.State);
         }
         foreach (var item in torrents)
         {
@@ -370,19 +490,77 @@ public partial class MainWindow : Window
                 _transferItems.Add(key, viewModel);
                 viewModel.Update(item);
                 AddActivity(viewModel, "Added");
+                if (!suppressSounds)
+                    PlaySoundForNewTransfer(item.Id, item.State);
                 continue;
             }
-            var oldState = viewModel.DisplayState;
+            var previousState = viewModel.State;
+            var previousDisplayState = viewModel.DisplayState;
             viewModel.Update(item);
-            if (oldState != viewModel.DisplayState)
+            if (previousDisplayState != viewModel.DisplayState)
                 AddActivity(viewModel, $"State: {viewModel.DisplayState}");
+            if (!suppressSounds)
+                PlaySoundForTransition(item.Id, previousState, item.State);
         }
         foreach (var key in _transferItems.Keys.Where(key => !seen.Contains(key)).ToArray())
         {
             AddActivity(_transferItems[key], "Removed");
             _transferItems.Remove(key);
         }
+        _soundBaselineReady = true;
         UpdateVisibleTransfers();
+    }
+
+    private void PlaySoundForNewTransfer(string transferId, string state)
+    {
+        if (IsReceivingState(state))
+            _sounds.Play(DownloadSoundKind.Start);
+        else if (IsState(state, "completed"))
+            _sounds.Play(DownloadSoundKind.Complete);
+        else if (IsState(state, "failed") && !ConsumeRecentManualCancel(transferId))
+            _sounds.Play(DownloadSoundKind.Failure);
+    }
+
+    private void PlaySoundForTransition(string transferId, string previousState, string nextState)
+    {
+        if (IsState(previousState, nextState))
+            return;
+
+        if (IsReceivingState(nextState) && !IsReceivingState(previousState))
+            _sounds.Play(DownloadSoundKind.Start);
+
+        if (IsState(nextState, "completed") && !IsState(previousState, "completed"))
+            _sounds.Play(DownloadSoundKind.Complete);
+
+        if (IsState(nextState, "paused") || IsState(nextState, "completed") || IsState(nextState, "cancelled") || IsState(nextState, "canceled"))
+            _manualCancelRequests.Remove(transferId);
+
+        if (IsState(nextState, "failed") &&
+            !IsState(previousState, "failed") &&
+            !IsState(previousState, "cancelling") &&
+            !IsState(previousState, "cancelled") &&
+            !IsState(previousState, "canceled") &&
+            !ConsumeRecentManualCancel(transferId))
+            _sounds.Play(DownloadSoundKind.Failure);
+    }
+
+    private static bool IsReceivingState(string state) =>
+        IsState(state, "downloading") || IsState(state, "resuming");
+
+    private static bool IsState(string state, string expected) =>
+        string.Equals(state, expected, StringComparison.OrdinalIgnoreCase);
+
+    private void NoteManualCancel(string transferId)
+    {
+        if (!string.IsNullOrWhiteSpace(transferId))
+            _manualCancelRequests[transferId] = DateTime.UtcNow;
+    }
+
+    private bool ConsumeRecentManualCancel(string transferId)
+    {
+        if (!_manualCancelRequests.Remove(transferId, out var requestedAt))
+            return false;
+        return DateTime.UtcNow - requestedAt <= TimeSpan.FromSeconds(10);
     }
 
     private void UpdateVisibleTransfers()
@@ -685,6 +863,7 @@ public partial class MainWindow : Window
         string outputDirectory = "",
         bool downloadLater = false)
     {
+        var startAttempted = false;
         try
         {
             var indices = SelectedAdapterIndices();
@@ -693,6 +872,7 @@ public partial class MainWindow : Window
 
             var isTorrent = forceTorrent || IsTorrentSource(source);
             DownloadSnapshot? createdDownload = null;
+            startAttempted = true;
             try
             {
                 if (isTorrent)
@@ -716,6 +896,7 @@ public partial class MainWindow : Window
                 createdDownload = await ResolveDuplicateConflictAsync(
                     source, isTorrent, indices, matches, filename, outputDirectory, downloadLater);
             }
+            startAttempted = false;
             ClearError();
             await RefreshAsync();
             if (!downloadLater && createdDownload is not null && _preferences.ShowProgressWindowOnStart)
@@ -723,6 +904,8 @@ public partial class MainWindow : Window
         }
         catch (Exception exception) when (IsServiceException(exception))
         {
+            if (startAttempted)
+                _sounds.Play(DownloadSoundKind.Failure);
             ShowError(exception.Message);
         }
     }
@@ -867,6 +1050,7 @@ public partial class MainWindow : Window
     private async Task CancelSelectedAsync()
     {
         if (TransferGrid.SelectedItem is not TransferViewModel transfer) return;
+        NoteManualCancel(transfer.Id);
         await RunActionAsync(() => transfer.IsTorrent
             ? _api.PostAsync("api/torrents/cancel", new { id = transfer.Id })
             : _api.PostAsync("api/downloads/cancel", new { id = transfer.Id }));
@@ -1059,7 +1243,20 @@ public partial class MainWindow : Window
 
     private void OpenProgressWindow(string downloadId)
     {
-        var window = new DownloadProgressWindow(_api, downloadId, SelectedAdapterIndices) { Owner = this };
+        if (_progressWindows.TryGetValue(downloadId, out var existing))
+        {
+            existing.RestoreAndFocus();
+            return;
+        }
+
+        var window = new DownloadProgressWindow(
+            _api,
+            downloadId,
+            SelectedAdapterIndices,
+            () => _exiting,
+            NoteManualCancel);
+        window.Closed += (_, _) => _progressWindows.Remove(downloadId);
+        _progressWindows[downloadId] = window;
         window.Show();
     }
 
@@ -1068,6 +1265,36 @@ public partial class MainWindow : Window
         _preferences.ShowProgressWindowOnStart = ShowProgressOnStartMenuItem.IsChecked;
         WindowsPreferences.Save(_preferences);
     }
+
+    private void EnableDownloadSounds_Changed(object sender, RoutedEventArgs e)
+    {
+        if (EnableDownloadSoundsCheckBox is null) return;
+        _preferences.EnableDownloadSounds = EnableDownloadSoundsCheckBox.IsChecked == true;
+        _sounds.Enabled = _preferences.EnableDownloadSounds;
+        WindowsPreferences.Save(_preferences);
+    }
+
+    private void AutoStart_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_suppressAutoStartHandler || AutoStartCheckBox is null) return;
+
+        var enabled = AutoStartCheckBox.IsChecked == true;
+        if (!AutoStartHelper.SetEnabled(enabled))
+        {
+            _suppressAutoStartHandler = true;
+            AutoStartCheckBox.IsChecked = !enabled;
+            _suppressAutoStartHandler = false;
+            ShowError("Windows could not update the sign-in startup setting.");
+            return;
+        }
+
+        _preferences.StartOnWindowsLogin = enabled;
+        WindowsPreferences.Save(_preferences);
+    }
+
+    private void TestStartSound_Click(object sender, RoutedEventArgs e) => _sounds.Play(DownloadSoundKind.Start);
+    private void TestCompleteSound_Click(object sender, RoutedEventArgs e) => _sounds.Play(DownloadSoundKind.Complete);
+    private void TestFailureSound_Click(object sender, RoutedEventArgs e) => _sounds.Play(DownloadSoundKind.Failure);
 
     private async void ResetDuplicateChoice_Click(object sender, RoutedEventArgs e)
     {

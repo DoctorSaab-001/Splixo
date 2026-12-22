@@ -1,12 +1,14 @@
-package client
+﻿package client
 
 import (
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/anacrolix/torrent"
@@ -22,36 +24,16 @@ type torrentResumeRecord struct {
 	OutputDir  string            `json:"outputDir,omitempty"`
 	AddedAt    time.Time         `json:"addedAt,omitempty"`
 	Headers    map[string]string `json:"headers,omitempty"`
+	State      string            `json:"state,omitempty"`
+	Error      string            `json:"error,omitempty"`
+	Size       int64             `json:"size,omitempty"`
+	Downloaded int64             `json:"downloaded,omitempty"`
+	UpdatedAt  time.Time         `json:"updatedAt,omitempty"`
 }
 
 func (m *TorrentManager) autoResumePaused(ctx context.Context) {
-	m.mu.RLock()
-	ids := make([]string, 0, len(m.tasks))
-	for id, task := range m.tasks {
-		task.mu.Lock()
-		paused := task.state == "paused" || task.state == "failed"
-		task.mu.Unlock()
-		if paused {
-			ids = append(ids, id)
-		}
-	}
-	m.mu.RUnlock()
-	if len(ids) == 0 {
-		return
-	}
-	networks, err := ListDownloadNetworks()
-	if err != nil || len(networks) == 0 {
-		return
-	}
-	interfaceIndices := make([]int, 0, len(networks))
-	for _, network := range networks {
-		interfaceIndices = append(interfaceIndices, network.InterfaceIndex)
-	}
-	for _, id := range ids {
-		if _, err := m.Resume(ctx, id, interfaceIndices); err != nil {
-			continue
-		}
-	}
+	// Intentionally no automatic resume on startup; restored tasks stay visible and user can resume.
+	_ = ctx
 }
 
 func (task *torrentTask) persistRecord() error {
@@ -71,6 +53,11 @@ func (task *torrentTask) persistRecord() error {
 		OutputDir:  task.outputDir,
 		AddedAt:    task.addedAt,
 		Headers:    headers,
+		State:      task.state,
+		Error:      task.err,
+		Size:       task.size,
+		Downloaded: task.downloaded,
+		UpdatedAt:  time.Now(),
 	}
 	path := task.resumePath
 	task.mu.Unlock()
@@ -143,8 +130,8 @@ func (m *TorrentManager) restore() error {
 			continue
 		}
 		if record.Name != "" && sanitizeDownloadFilename(record.Name) != record.Name {
-			failures = append(failures, fmt.Errorf("%s: invalid torrent name", entry.Name()))
-			continue
+			// keep but sanitize for display
+			record.Name = sanitizeDownloadFilename(record.Name)
 		}
 		if record.OutputDir == "" {
 			record.OutputDir = m.outputDir
@@ -157,11 +144,26 @@ func (m *TorrentManager) restore() error {
 			failures = append(failures, fmt.Errorf("%s: invalid torrent request headers: %w", entry.Name(), err))
 			continue
 		}
+		state := strings.TrimSpace(record.State)
+		if state == "" {
+			state = "paused"
+		}
+		switch state {
+		case "downloading", "metadata", "resuming", "cancelling":
+			state = "paused"
+		case "completed", "paused", "failed", "cancelled":
+			// keep
+		default:
+			state = "paused"
+		}
 		task := &torrentTask{
 			id:           record.ID,
 			name:         record.Name,
 			addedAt:      record.AddedAt,
-			state:        "paused",
+			state:        state,
+			err:          record.Error,
+			size:         record.Size,
+			downloaded:   record.Downloaded,
 			source:       record.Source,
 			outputDir:    filepath.Clean(record.OutputDir),
 			resumePath:   path,
@@ -184,14 +186,17 @@ func (m *TorrentManager) restore() error {
 			task.metainfoSaved = true
 			metadata, loadErr := metainfo.LoadFromFile(task.metainfoPath)
 			if loadErr != nil {
-				failures = append(failures, fmt.Errorf("%s: load saved torrent metadata: %w", entry.Name(), loadErr))
-				continue
+				// keep history but mark metadata missing
+				log.Printf("[Torrent] Could not load saved metadata for %s: %v", task.id, loadErr)
+				task.metainfoSaved = false
+			} else {
+				task.infoHashes = torrentInfoHashesFromInfoBytes(metadata.InfoBytes)
 			}
-			task.infoHashes = torrentInfoHashesFromInfoBytes(metadata.InfoBytes)
 		} else if !os.IsNotExist(err) {
 			failures = append(failures, fmt.Errorf("%s: inspect torrent metadata: %w", entry.Name(), err))
 			continue
 		}
+		// Never auto-prune completed/failed entries even if target file is missing.
 		err = withUniqueTransferCreate(
 			m.creationLocks(),
 			task.source,
@@ -242,11 +247,13 @@ func (m *TorrentManager) Resume(ctx context.Context, id string, interfaceIndices
 	task.state = "resuming"
 	task.err = ""
 	task.mu.Unlock()
+	_ = task.persistRecord()
 	fail := func(err error) (TorrentSnapshot, error) {
 		task.mu.Lock()
 		task.state = "paused"
 		task.err = err.Error()
 		task.mu.Unlock()
+		_ = task.persistRecord()
 		return TorrentSnapshot{}, err
 	}
 	task.mu.Lock()
@@ -320,6 +327,7 @@ func (m *TorrentManager) Resume(ctx context.Context, id string, interfaceIndices
 	}()
 	return task.snapshot(), nil
 }
+
 
 func (m *TorrentManager) Discard(id string, deleteFiles ...bool) error {
 	m.mu.RLock()
