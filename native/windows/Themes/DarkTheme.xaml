@@ -345,6 +345,7 @@
         <Setter Property="BorderThickness" Value="0"/>
         <Setter Property="Padding" Value="9,0"/>
         <Setter Property="Foreground" Value="{StaticResource InkBrush}"/>
+        <Setter Property="Background" Value="Transparent"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="DataGridCell">
@@ -354,6 +355,14 @@
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
+        <Style.Triggers>
+            <!-- Keep selected cells transparent so the dark row card shows through
+                 instead of the light system selection brush. -->
+            <Trigger Property="IsSelected" Value="True">
+                <Setter Property="Background" Value="Transparent"/>
+                <Setter Property="Foreground" Value="{StaticResource InkBrush}"/>
+            </Trigger>
+        </Style.Triggers>
     </Style>
     <Style TargetType="DataGridRow">
         <Setter Property="Foreground" Value="{StaticResource InkBrush}"/>

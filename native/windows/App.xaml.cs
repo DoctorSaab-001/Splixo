@@ -61,6 +61,8 @@ public partial class App : System.Windows.Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        if (MainWindow is MainWindow mainWindow)
+            mainWindow.CloseProgressWindowsForExit();
         _showWaitHandle?.Unregister(null);
         _closeWaitHandle?.Unregister(null);
         _showEvent?.Dispose();

@@ -1,9 +1,11 @@
 using System.Globalization;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Brush = System.Windows.Media.Brush;
 using Brushes = System.Windows.Media.Brushes;
@@ -22,6 +24,8 @@ internal sealed class DownloadProgressWindow : Window
     private readonly SplixoApi _api;
     private readonly string _transferId;
     private readonly Func<int[]> _selectedAdaptersProvider;
+    private readonly Func<bool> _isAppExiting;
+    private readonly Action<string>? _onManualCancel;
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(700) };
 
     private readonly TextBlock _urlText;
@@ -42,29 +46,63 @@ internal sealed class DownloadProgressWindow : Window
     private readonly Button _cancelCloseButton;
     private bool _detailsVisible = true;
     private bool _polling;
+    private bool _allowClose;
     private string _currentState = "";
 
-    public DownloadProgressWindow(SplixoApi api, string transferId, Func<int[]> selectedAdaptersProvider)
+    public DownloadProgressWindow(
+        SplixoApi api,
+        string transferId,
+        Func<int[]> selectedAdaptersProvider,
+        Func<bool> isAppExiting,
+        Action<string>? onManualCancel = null)
     {
         _api = api;
         _transferId = transferId;
         _selectedAdaptersProvider = selectedAdaptersProvider;
+        _isAppExiting = isAppExiting;
+        _onManualCancel = onManualCancel;
 
-        Title = "Download status";
+        Title = "0% Download";
         Width = 580;
         Height = 470;
         MinWidth = 500;
         MinHeight = 310;
         ResizeMode = ResizeMode.CanResize;
-        WindowStartupLocation = WindowStartupLocation.CenterOwner;
+        WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        ShowInTaskbar = true;
+        Owner = null;
         Background = (Brush)System.Windows.Application.Current.FindResource("CanvasBrush");
         Foreground = (Brush)System.Windows.Application.Current.FindResource("InkBrush");
+        ApplyWindowIcon();
 
         WindowThemeHelper.ApplyDarkTitleBar(this);
+        Closing += (_, e) =>
+        {
+            if (_allowClose || _isAppExiting())
+                return;
+            e.Cancel = true;
+            Hide();
+        };
         Loaded += async (_, _) =>
         {
+            if (!_timer.IsEnabled)
+                _timer.Start();
             await RefreshStatusAsync();
-            _timer.Start();
+        };
+        IsVisibleChanged += async (_, _) =>
+        {
+            if (!IsLoaded)
+                return;
+            if (IsVisible)
+            {
+                if (!_timer.IsEnabled)
+                    _timer.Start();
+                await RefreshStatusAsync();
+            }
+            else
+            {
+                _timer.Stop();
+            }
         };
         Closed += (_, _) => _timer.Stop();
         _timer.Tick += async (_, _) => await RefreshStatusAsync();
@@ -171,7 +209,7 @@ internal sealed class DownloadProgressWindow : Window
             Padding = new Thickness(10, 5, 10, 5),
             MinHeight = 30
         };
-        _cancelCloseButton.Click += (_, _) => Close();
+        _cancelCloseButton.Click += (_, _) => Hide();
 
         rightButtons.Children.Add(_openFileButton);
         rightButtons.Children.Add(_openFolderButton);
@@ -232,6 +270,35 @@ internal sealed class DownloadProgressWindow : Window
             Margin = new Thickness(14)
         };
         tabs.Items.Add(new TabItem { Header = "Speed limiter", Content = limiterNote });
+    }
+
+    public string TransferId => _transferId;
+
+    public void RestoreAndFocus()
+    {
+        if (!IsVisible)
+            Show();
+        if (WindowState == WindowState.Minimized)
+            WindowState = WindowState.Normal;
+        Activate();
+        Topmost = true;
+        Topmost = false;
+        Focus();
+        _ = RefreshStatusAsync();
+    }
+
+    internal void ForceClose()
+    {
+        _allowClose = true;
+        _timer.Stop();
+        Close();
+    }
+
+    private void ApplyWindowIcon()
+    {
+        var iconPath = Path.Combine(AppContext.BaseDirectory, "icon.ico");
+        if (File.Exists(iconPath))
+            Icon = new BitmapImage(new Uri(iconPath, UriKind.Absolute));
     }
 
     private static TextBlock AddInfoRow(Grid grid, int row, string label, string value, Brush valueBrush)
@@ -385,6 +452,7 @@ internal sealed class DownloadProgressWindow : Window
         }
         else
         {
+            _onManualCancel?.Invoke(_transferId);
             await RunActionAsync("api/downloads/cancel", new { id = _transferId });
         }
     }

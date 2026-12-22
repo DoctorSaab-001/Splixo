@@ -15,5 +15,9 @@
 
   <ItemGroup>
     <Content Include="..\..\assets\icon.ico" Link="icon.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\assets\logo-mark.png" Link="logo-mark.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="download-start.wav" Link="download-start.wav" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="download-complete.wav" Link="download-complete.wav" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="download-failure.wav" Link="download-failure.wav" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

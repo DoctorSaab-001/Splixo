@@ -8,6 +8,8 @@ internal sealed class WindowsUiPreferences
     public Dictionary<string, string> CategoryFolders { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public string? RememberedDuplicateAction { get; set; }
     public bool ShowProgressWindowOnStart { get; set; } = true;
+    public bool EnableDownloadSounds { get; set; } = true;
+    public bool StartOnWindowsLogin { get; set; }
 }
 
 internal static class WindowsPreferences
