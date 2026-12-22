@@ -6,18 +6,37 @@ const requestHeadersByURL = new Map();
 const REQUEST_HEADER_CACHE_TTL_MS = 15_000;
 const MAX_CACHED_REQUEST_URLS = 512;
 const FORWARDED_REQUEST_HEADERS = new Set(["cookie", "referer", "authorization", "user-agent"]);
-const DNR_RULE_ID = 1;
-const SESSION_ALLOW_RULE_MIN = 1000;
-const SESSION_ALLOW_RULE_MAX = 1999;
-let nextSessionAllowRuleID = SESSION_ALLOW_RULE_MIN;
-const DNR_EXTENSIONS = [
-  "zip","rar","7z","tar","gz","bz2","xz","exe","msi","msix","appx","iso",
-  "dmg","pkg","torrent","mp4","m4v","mkv","mov","avi","webm","m3u8","mpd",
-  "mp3","m4a","aac","flac","wav","ogg","pdf","apk","deb","rpm",
-];
 const tabMediaURLs = new Map();
 void chrome.storage.local.remove("lastEraseError");
 void chrome.storage.local.remove("pendingBrowserDuplicates");
+
+// Best-effort cleanup for legacy DNR rules left behind by older builds.
+// This build intentionally does not use declarativeNetRequest/regexFilter rules;
+// download interception is handled by chrome.downloads + content-script logic.
+async function removeLegacyDeclarativeNetRequestRules() {
+  const dnr = chrome.declarativeNetRequest;
+  if (!dnr?.updateDynamicRules) return;
+  try {
+    const [dynamicRules, sessionRules] = await Promise.all([
+      typeof dnr.getDynamicRules === "function" ? dnr.getDynamicRules() : [],
+      typeof dnr.getSessionRules === "function" ? dnr.getSessionRules() : [],
+    ]);
+    const removeRuleIds = dynamicRules.map((rule) => rule?.id).filter(Number.isInteger);
+    const removeSessionRuleIds = sessionRules.map((rule) => rule?.id).filter(Number.isInteger);
+    if (removeRuleIds.length > 0) {
+      await dnr.updateDynamicRules({ removeRuleIds, addRules: [] });
+    }
+    if (removeSessionRuleIds.length > 0 && typeof dnr.updateSessionRules === "function") {
+      await dnr.updateSessionRules({ removeRuleIds: removeSessionRuleIds, addRules: [] });
+    }
+  } catch {
+    // Ignore: permission/API unavailable or no legacy rules to remove.
+  }
+}
+
+void removeLegacyDeclarativeNetRequestRules();
+chrome.runtime.onInstalled.addListener(() => { void removeLegacyDeclarativeNetRequestRules(); });
+chrome.runtime.onStartup?.addListener(() => { void removeLegacyDeclarativeNetRequestRules(); });
 
 function redactDiagnosticText(value) {
   return String(value || "")
@@ -73,89 +92,7 @@ function isSiteExcluded(rawURL, excludedSites) {
   }
 }
 
-async function allowURLInSessionDNR(rawURL) {
-  let parsed;
-  try {
-    parsed = new URL(rawURL);
-  } catch {
-    return;
-  }
-  if (!["http:", "https:"].includes(parsed.protocol)) return;
-  const id = nextSessionAllowRuleID;
-  nextSessionAllowRuleID = nextSessionAllowRuleID >= SESSION_ALLOW_RULE_MAX
-    ? SESSION_ALLOW_RULE_MIN
-    : nextSessionAllowRuleID + 1;
-  try {
-    await chrome.declarativeNetRequest.updateSessionRules({
-      removeRuleIds: [id],
-      addRules: [{
-        id,
-        priority: 100,
-        action: { type: "allow" },
-        condition: {
-          urlFilter: parsed.href,
-          resourceTypes: ["main_frame", "sub_frame", "other"],
-        },
-      }],
-    });
-    setTimeout(() => {
-      void chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [id] }).catch(() => {});
-    }, 20_000);
-  } catch {
-    // Session DNR allow rules are best-effort.
-  }
-}
-
-async function updateSplixoDNRRules() {
-  let ready = false;
-  let splixoURL = "";
-  try {
-    const stored = await chrome.storage.local.get({ splixoURL: "" });
-    splixoURL = typeof stored.splixoURL === "string" ? stored.splixoURL : "";
-    if (splixoURL) ready = await splixoIsReady(splixoURL);
-  } catch {}
-
-  const removeRuleIds = ready ? [] : [DNR_RULE_ID];
-  const addRules = [];
-  if (ready) {
-    const settings = await chrome.storage.local.get({
-      enabled: true,
-      extensions: "*",
-      excludedSites: "",
-    });
-    if (!settings.enabled) ready = false;
-    if (ready) {
-      const allowed = splitStoredList(settings.extensions).map((value) => value.replace(/^\./, ""));
-      const excludedSites = splitStoredList(settings.excludedSites)
-        .map((site) => site.replace(/^\*\./, ""));
-      const catchAll = allowed.includes("*") || allowed.length === 0;
-      const types = catchAll
-        ? DNR_EXTENSIONS
-        : allowed.filter((value) => DNR_EXTENSIONS.includes(value) && !value.startsWith("!"));
-      if (types.length > 0) {
-        const base = chrome.runtime.getURL("handoff.html");
-        addRules.push({
-          id: DNR_RULE_ID,
-          priority: 1,
-          action: {
-            type: "redirect",
-            redirect: { regexSubstitution: `${base}?url=\\0` },
-          },
-          condition: {
-            regexFilter: `^https?://[^?#]+\\.(${types.join("|")})(?:[?#]|$)`,
-            resourceTypes: ["main_frame", "sub_frame", "other"],
-            excludedInitiatorDomains: excludedSites,
-          },
-        });
-      }
-    }
-  }
-  await chrome.declarativeNetRequest.updateDynamicRules({
-    removeRuleIds: removeRuleIds.length > 0 ? removeRuleIds : [DNR_RULE_ID],
-    addRules,
-  });
-  return ready;
-}
+// Direct download interception via chrome.downloads and content-script (no DNR regexFilter rules).
 
 function pruneRequestHeaderCache(now = Date.now()) {
   for (const [url, cached] of requestHeadersByURL) {
@@ -200,31 +137,30 @@ chrome.webRequest.onBeforeSendHeaders.addListener(
 );
 
 async function setResult(message, failed = false) {
-  await chrome.storage.local.set({ lastResult: redactDiagnosticText(message) });
+  const updates = { lastResult: redactDiagnosticText(message) };
+  if (!failed) updates.lastDiagnostic = "";
+  await chrome.storage.local.set(updates);
   await chrome.action.setBadgeText({ text: failed ? "!" : "" });
   if (failed) await chrome.action.setBadgeBackgroundColor({ color: "#b94c43" });
 }
 
 function extensionOf(value) {
-  const name = value.split(/[?#]/, 1)[0].split(/[\\/]/).pop() || "";
+  const name = String(value || "").split(/[?#]/, 1)[0].split(/[\\/]/).pop() || "";
   const index = name.lastIndexOf(".");
   return index < 0 ? "" : name.slice(index + 1).toLowerCase();
 }
 
-async function captureEnabledFor(value, hasKnownFilename = true) {
+async function captureEnabledFor(value) {
   const settings = await chrome.storage.local.get({
     enabled: true,
     extensions: DEFAULT_EXTENSIONS,
   });
   if (!settings.enabled) return false;
-  const allowed = settings.extensions
-    .split(/[,\s]+/)
-    .map((extension) => extension.replace(/^\./, "").toLowerCase())
+  const allowed = splitStoredList(settings.extensions)
+    .map((extension) => extension.replace(/^\./, ""))
     .filter(Boolean);
-  if (allowed.includes("*")) return true;
   const extension = extensionOf(value);
-  if (!extension) return hasKnownFilename;
-  return allowed.includes(extension);
+  return !extension || allowed.includes("*") || allowed.includes(extension);
 }
 
 async function splixoIsReady(splixoURL) {
@@ -261,7 +197,6 @@ async function ensureSplixo() {
   for (let attempt = 0; attempt < 30; attempt++) {
     try {
       if (await splixoIsReady(splixoURL)) {
-        await updateSplixoDNRRules();
         return splixoURL;
       }
     } catch {
@@ -269,7 +204,6 @@ async function ensureSplixo() {
     }
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
-  await updateSplixoDNRRules();
   throw new Error("Splixo did not become ready; open Network / Diagnostics and register this extension ID");
 }
 
@@ -304,10 +238,12 @@ async function captureDownload(item, allowPending = false) {
   if (isSiteExcluded(item.finalUrl || item.url, excludedSites) || isSiteExcluded(item.referrer, excludedSites)) {
     return;
   }
-  const hasKnownFilename = allowPending || Boolean(item.filename);
-  if (!(await captureEnabledFor(item.filename || item.url, hasKnownFilename))) return;
+  if (!(await captureEnabledFor(item.filename || item.finalUrl || item.url))) return;
   capturingDownloads.add(item.id);
+  let handoffAccepted = false;
   try {
+    // Pause browser download immediately so Brave doesn't race ahead during handoff.
+    await chrome.downloads.pause(item.id).catch(() => {});
     const [latest] = await chrome.downloads.search({ id: item.id });
     const current = latest || item;
     const result = await forwardToSplixo(
@@ -315,8 +251,14 @@ async function captureDownload(item, allowPending = false) {
       current.referrer || item.referrer,
       current,
     );
-    if (result.accepted) acceptedDownloads.add(item.id);
+    if (result.accepted) {
+      acceptedDownloads.add(item.id);
+      handoffAccepted = true;
+    }
   } finally {
+    if (!handoffAccepted) {
+      await chrome.downloads.resume(item.id).catch(() => {});
+    }
     capturingDownloads.delete(item.id);
   }
 }
@@ -557,7 +499,6 @@ async function reportConnection() {
       body: JSON.stringify({ extensionId: chrome.runtime.id }),
     });
     if (!response.ok) throw new Error(`Splixo rejected the extension heartbeat (${response.status})`);
-    await updateSplixoDNRRules();
     await setResult(`Connected to Splixo at ${new URL(baseURL).host}`);
   } catch (error) {
     await recordDiagnostic(error);
@@ -573,16 +514,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return;
   }
   if (message?.type === "splixo-alt-bypass" && typeof message.url === "string") {
-    void allowURLInSessionDNR(message.url).then(() => sendResponse({ ok: true }));
-    return true;
+    sendResponse({ ok: true });
+    return false;
   }
   if (message?.type === "splixo-link-download" &&
       typeof message.url === "string" && typeof message.referer === "string") {
-    forwardToSplixo(message.url, message.referer, undefined, message.filename).then(async (result) => {
-      if (!result.accepted) await allowURLInSessionDNR(message.url);
+    forwardToSplixo(message.url, message.referer, undefined, message.filename).then((result) => {
       sendResponse(result);
-    }).catch(async () => {
-      await allowURLInSessionDNR(message.url);
+    }).catch(() => {
       sendResponse({ accepted: false, duplicate: false });
     });
     return true;
@@ -605,7 +544,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return;
     }
     const ready = await splixoIsReady(url).catch(() => false);
-    if (ready) await updateSplixoDNRRules();
     sendResponse({ ready });
   }).catch(() => sendResponse({ ready: false }));
   return true;
@@ -614,15 +552,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id || typeof message?.url !== "string" ||
       message.type !== "splixo-handoff") return;
-  forwardToSplixo(message.url, "", undefined).then(async (result) => {
-    if (!result.accepted) await allowURLInSessionDNR(message.url);
+  forwardToSplixo(message.url, "", undefined).then((result) => {
     chrome.storage.local.set({
       lastHandoffAccepted: result.accepted,
       lastHandoffURL: result.accepted ? message.url : "",
     });
     sendResponse(result);
-  }).catch(async () => {
-    await allowURLInSessionDNR(message.url);
+  }).catch(() => {
     sendResponse({ accepted: false, duplicate: false });
   });
   return true;
@@ -672,13 +608,6 @@ void reportConnection();
 chrome.tabs.onRemoved.addListener((tabId) => {
   altPressedTabs.delete(tabId);
   tabMediaURLs.delete(tabId);
-});
-
-chrome.storage.onChanged.addListener((changes, areaName) => {
-  if (areaName !== "local") return;
-  if (changes.enabled || changes.extensions || changes.excludedSites) {
-    void updateSplixoDNRRules();
-  }
 });
 
 chrome.webRequest.onBeforeRequest.addListener(

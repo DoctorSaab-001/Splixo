@@ -4,7 +4,7 @@
   "version": "0.1.7",
   "description": "Route supported browser downloads through Splixo's selected network adapters.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0pA5Yf4oeyJXZ9mNsnN1VvFHZ+P8s+OzlidOE915fGyZVFQpbdWh1z3OPTLuy69BTcJGd67SgeWfnPOwtKnfoHbZ27xKWsS3FHSZCMdE9ZpXxysXkediZN7ZhLsiXRtktbxgcyGZ/0FLz3zie6D05yB6falR7OgguhfG6FiMp0I14JxIxVKh1LkH+gR0CkWol8v1gZWC5l51gf2n7xjyCd0sCh3YY7s1UXcMi6PnqNTN96G+lLv0zKAmhdEF/LpbOB4D2ofm2dBiE1wzYJrltrJXzCT0TrDPduD7BobGRqVDCqwlnoyJa7rSrjQjyv+7I51pWFpFveeOMzLzcLo4jQIDAQAB",
-  "permissions": ["alarms", "downloads", "storage", "cookies", "nativeMessaging", "webRequest", "declarativeNetRequest"],
+  "permissions": ["alarms", "downloads", "storage", "cookies", "nativeMessaging", "webRequest"],
   "host_permissions": ["http://127.0.0.1/*", "<all_urls>"],
   "background": {
     "service_worker": "service-worker.js"
@@ -18,6 +18,12 @@
       "matches": ["http://*/*", "https://*/*"],
       "js": ["content-script.js"],
       "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["handoff.html", "handoff.js"],
+      "matches": ["http://*/*", "https://*/*"]
     }
   ]
 }

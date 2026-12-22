@@ -18,14 +18,15 @@
     return index < 0 ? "" : name.slice(index + 1).toLowerCase();
   }
 
-  function captureAllowed(extension) {
-    if (!captureSettings?.enabled || !interceptedExtensions.has(extension)) return false;
+  function captureAllowed(extension, hasDownloadAttr = false) {
+    if (!captureSettings?.enabled) return false;
     if (excludedSites.includes(location.hostname.toLowerCase())) return false;
+    if (!hasDownloadAttr && !interceptedExtensions.has(extension)) return false;
     const allowed = String(captureSettings.extensions || "*")
       .split(/[,\s]+/)
       .map((value) => value.replace(/^\./, "").toLowerCase())
       .filter(Boolean);
-    return allowed.includes("*") || allowed.includes(extension);
+    return allowed.includes("*") || (Boolean(extension) && allowed.includes(extension));
   }
 
   function loadCaptureSettings() {
@@ -98,17 +99,14 @@
       return;
     }
     if (!["http:", "https:"].includes(url.protocol)) return;
-    const downloadName = link.hasAttribute("download") ? link.getAttribute("download") || "" : "";
+    const hasDownloadAttr = link.hasAttribute("download");
+    const downloadName = hasDownloadAttr ? link.getAttribute("download") || "" : "";
     const extension = extensionOf(downloadName) || extensionOf(url.pathname);
-    if (!captureAllowed(extension)) return;
+    if (!captureAllowed(extension, hasDownloadAttr)) return;
 
     event.preventDefault();
     event.stopPropagation();
-    void splixoIsReady().then(async (ready) => {
-      if (!ready) {
-        location.href = url.href;
-        return;
-      }
+    void (async () => {
       try {
         const result = await chrome.runtime.sendMessage({
           type: "splixo-link-download",
@@ -120,7 +118,7 @@
       } catch {
         location.href = url.href;
       }
-    });
+    })();
   }, true);
 
   function addCandidate(rawURL) {
