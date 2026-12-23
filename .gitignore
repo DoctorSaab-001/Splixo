@@ -78,3 +78,15 @@ release-artifacts/
 !*.env.example
 *.pem
 
+
+# Local bin build artifacts
+bin/*.deps.json
+bin/*.pdb
+bin/*.runtimeconfig.json
+bin/*.wav
+bin/icon.ico
+bin/logo-mark.png
+
+# Local WIP critique notes
+.impeccable/
+
