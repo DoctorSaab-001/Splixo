@@ -26,7 +26,7 @@ var (
 )
 
 func newWARPSystemRouteHTTPClient() (*http.Client, error) {
-	status, err := cloudflareWARPStatus()
+	status, err := currentWARPStatus()
 	if err != nil || !status.CloudflareWARPStateKnown || !status.CloudflareWARPConnected {
 		return nil, errWARPNotConfirmed
 	}
@@ -78,7 +78,7 @@ func newWARPSystemRouteHTTPClient() (*http.Client, error) {
 }
 
 func destinationRoutesThroughWARP(destination netip.Addr) (bool, error) {
-	status, err := cloudflareWARPStatus()
+	status, err := currentWARPStatus()
 	if err != nil || !status.CloudflareWARPStateKnown || !status.CloudflareWARPConnected {
 		return false, errWARPNotConfirmed
 	}
@@ -225,7 +225,7 @@ func warpRouterConnectingMessage(adapter string) string {
 }
 
 func localRouterWARPConflict() (bool, string, error) {
-	status, err := cloudflareWARPStatus()
+	status, err := currentWARPStatus()
 	if err != nil || !status.CloudflareWARPStateKnown {
 		return false, "", errors.New("Cloudflare WARP connection state could not be verified. Multi-WAN Router remains off.")
 	}

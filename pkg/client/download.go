@@ -28,10 +28,11 @@ import (
 )
 
 const (
-	downloadWorkersPerNetwork = 4
-	downloadRangeRetries      = 2
-	maxDownloadChunkSize      = 8 << 20
-	downloadAdapterCooldown   = 2 * time.Minute
+	downloadWorkersPerNetwork      = 4
+	downloadRangeRetries           = 2
+	maxDownloadChunkSize           = 8 << 20
+	downloadAdapterCooldown        = 2 * time.Minute
+	downloadWARPConflictCooldown   = 10 * time.Second
 )
 
 var errDownloadRangeUnsupported = errors.New("server stopped honoring byte-range requests")
@@ -359,8 +360,10 @@ func (health *downloadRouteHealth) failure(target *url.URL, network DownloadNetw
 	if health == nil || target == nil {
 		return nil, false
 	}
-	status, statusErr := cloudflareWARPStatus()
-	if statusErr == nil && status.CloudflareWARPStateKnown && !status.CloudflareWARPConnected {
+	status, statusErr := currentWARPStatus()
+	// Only clear WARP-tagged failures when WARP conflict is no longer active.
+	// Do not clear during Connecting; that would hammer blocked routes mid-transition.
+	if statusErr == nil && status.CloudflareWARPStateKnown && !warpRouterConflictActive(status) {
 		health.clearWARPFailures()
 	}
 	key := downloadAdapterKey{
@@ -392,8 +395,13 @@ func (health *downloadRouteHealth) markUnhealthy(target *url.URL, network Downlo
 	if !errors.As(err, &adapterErr) {
 		err = &adapterAccessDeniedError{adapter: network.Name, err: err}
 	}
-	status, statusErr := cloudflareWARPStatus()
-	warpConnected := statusErr == nil && status.CloudflareWARPStateKnown && status.CloudflareWARPConnected
+	status, statusErr := currentWARPStatus()
+	warpConflict := statusErr == nil && status.CloudflareWARPStateKnown && warpRouterConflictActive(status)
+	cooldown := downloadAdapterCooldown
+	if warpConflict {
+		// Short WARP-tagged cooldown: avoid permanent poison and avoid hammering while conflict is active.
+		cooldown = downloadWARPConflictCooldown
+	}
 	health.mu.Lock()
 	if health.failures == nil {
 		health.failures = make(map[downloadAdapterKey]downloadAdapterFailure)
@@ -404,9 +412,9 @@ func (health *downloadRouteHealth) markUnhealthy(target *url.URL, network Downlo
 		}
 	}
 	health.failures[key] = downloadAdapterFailure{
-		until:         now.Add(downloadAdapterCooldown),
+		until:         now.Add(cooldown),
 		err:           err,
-		warpConnected: warpConnected,
+		warpConnected: warpConflict,
 	}
 	health.mu.Unlock()
 }
@@ -1117,8 +1125,9 @@ func isWARPRouteUnavailable(err error) bool {
 }
 
 func (m *DownloadManager) restoreBoundNetworksAfterPreflight(task *downloadTask, target *url.URL) bool {
-	status, statusErr := cloudflareWARPStatus()
-	if statusErr != nil || !status.CloudflareWARPStateKnown {
+	status, statusErr := currentWARPStatus()
+	// Guard: do not restore/re-bind into an active WARP conflict (connected or connecting).
+	if statusErr != nil || !status.CloudflareWARPStateKnown || warpRouterConflictActive(status) {
 		return false
 	}
 	task.mu.Lock()
@@ -1517,6 +1526,12 @@ func (m *DownloadManager) run(task *downloadTask, target *url.URL) {
 	if len(failure) > 0 {
 		err := <-failure
 		if isAllAdaptersAccessDenied(err) {
+			// Avoid mid-handshake/transition leaks: while WARP is Connecting, do not
+			// emit fallback state or tear down/restore; pause and let caller retry after state settles.
+			if status, statusErr := currentWARPStatus(); statusErr == nil && status.CloudflareWARPStateKnown && status.CloudflareWARPConnecting {
+				m.finish(task, "paused", errors.New("Cloudflare WARP is connecting; download paused until the connection stabilizes"))
+				return
+			}
 			err = m.recoverDownloadWithWARPSystemRoute(task, target)
 			if err != nil {
 				if isWARPRouteUnavailable(err) && m.restoreBoundNetworksAfterPreflight(task, target) {
@@ -1907,6 +1922,10 @@ func (m *DownloadManager) openBoundStreamResponse(task *downloadTask, target *ur
 		return nil, nil, nil, errors.New("no healthy selected adapter is available for this download")
 	}
 	if allErrorsAreAccessDenied(adapterErrors) {
+		// Avoid mid-handshake/transition leak: don't emit WARP fallback while WARP is still connecting.
+		if status, statusErr := currentWARPStatus(); statusErr == nil && status.CloudflareWARPStateKnown && status.CloudflareWARPConnecting {
+			return nil, nil, nil, fmt.Errorf("all selected adapters were blocked while Cloudflare WARP is connecting: %w", errors.Join(adapterErrors...))
+		}
 		response, client, meter, warpErr := m.openWARPStreamResponse(task, target)
 		if warpErr == nil {
 			task.singlePath.Store(true)

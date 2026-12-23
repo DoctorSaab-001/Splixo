@@ -16,6 +16,12 @@ type networkBindingStatus struct {
 	CheckError                   string `json:"checkError,omitempty"`
 }
 
+var cloudflareWARPStatusFn = cloudflareWARPStatus
+
+func currentWARPStatus() (networkBindingStatus, error) {
+	return cloudflareWARPStatusFn()
+}
+
 func cloudflareWARPStatus() (networkBindingStatus, error) {
 	servicePresent, adapterPresent, adapterActive, componentsErr := detectCloudflareWARPComponents()
 	connected, connecting, stateKnown, statusErr := queryCloudflareWARPStatus()
