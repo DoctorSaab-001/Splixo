@@ -1339,6 +1339,61 @@ public partial class MainWindow : Window
         await RunActionAsync(() => _api.PostAsync(path, new { id = transfer.Id, action = "open-folder" }));
     }
 
+    private void TransferGrid_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key == System.Windows.Input.Key.A && (System.Windows.Input.Keyboard.Modifiers & System.Windows.Input.ModifierKeys.Control) == System.Windows.Input.ModifierKeys.Control)
+        {
+            TransferGrid.SelectAll();
+            e.Handled = true;
+        }
+    }
+
+    private void MoveTo_Click(object sender, RoutedEventArgs e)
+    {
+        var selected = TransferGrid.SelectedItems.OfType<TransferViewModel>().ToList();
+        if (selected.Count == 0) return;
+        var defaultFolder = Directory.Exists(@"C:\ColdChain_AssetsRaw\models") ? @"C:\ColdChain_AssetsRaw\models" : @"D:\Downloads";
+        var dialog = new System.Windows.Forms.FolderBrowserDialog { SelectedPath = defaultFolder, Description = "Move selected transfers to..." };
+        if (dialog.ShowDialog() != System.Windows.Forms.DialogResult.OK || string.IsNullOrWhiteSpace(dialog.SelectedPath)) return;
+        var target = dialog.SelectedPath;
+        int moved = 0; int skipped = 0;
+        foreach (var t in selected)
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(t.Location) || !Directory.Exists(t.Location)) { skipped++; continue; }
+                var dest = Path.Combine(target, Path.GetFileName(t.Location.TrimEnd(Path.DirectorySeparatorChar)));
+                if (Directory.Exists(dest)) dest += "_" + Guid.NewGuid().ToString("N").Substring(0, 6);
+                Directory.Move(t.Location, dest);
+                moved++;
+            }
+            catch
+            {
+                try
+                {
+                    if (!string.IsNullOrWhiteSpace(t.Location) && Directory.Exists(t.Location))
+                    {
+                        var dest = Path.Combine(target, Path.GetFileName(t.Location.TrimEnd(Path.DirectorySeparatorChar)));
+                        CopyDirectory(t.Location, dest);
+                        Directory.Delete(t.Location, true);
+                        moved++;
+                        continue;
+                    }
+                }
+                catch { }
+                skipped++;
+            }
+        }
+        MessageBox.Show($"Moved {moved} of {selected.Count} (skipped {skipped}).", "Move to...", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    private static void CopyDirectory(string source, string dest)
+    {
+        Directory.CreateDirectory(dest);
+        foreach (var f in Directory.GetFiles(source)) File.Copy(f, Path.Combine(dest, Path.GetFileName(f)), true);
+        foreach (var d in Directory.GetDirectories(source)) CopyDirectory(d, Path.Combine(dest, Path.GetFileName(d)));
+    }
+
     private void UpdateBrowserExtensionUi(BrowserIntegration browser)
     {
         var (resolvedFolder, resolvedId) = ResolveExtensionInfo(browser.ExtensionPath, browser.ExtensionID);

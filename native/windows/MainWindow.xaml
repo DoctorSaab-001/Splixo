@@ -207,6 +207,7 @@
                                     <Separator/>
                                     <MenuItem Header="Open File" Click="OpenFile_Click"/>
                                     <MenuItem Header="Open Containing Folder" Click="OpenFolder_Click"/>
+                                    <MenuItem Header="Move to..." Click="MoveTo_Click"/>
                                     <Separator/>
                                     <MenuItem Header="E_xit" Click="Exit_Click"/>
                                 </MenuItem>
@@ -666,8 +667,10 @@
                         <DataGrid x:Name="TransferGrid"
                                   Style="{StaticResource CardTransferGrid}"
                                   ItemsSource="{Binding VisibleTransfers}"
+                                  SelectionMode="Extended"
                                   SelectionChanged="TransferGrid_SelectionChanged"
-                                  MouseDoubleClick="TransferGrid_MouseDoubleClick">
+                                  MouseDoubleClick="TransferGrid_MouseDoubleClick"
+                                  KeyDown="TransferGrid_KeyDown">
                             <DataGrid.ContextMenu>
                                 <ContextMenu>
                                     <MenuItem Header="Resume" Click="Resume_Click"/>
@@ -680,6 +683,7 @@
                                     <Separator/>
                                     <MenuItem Header="Open File" Click="OpenFile_Click"/>
                                     <MenuItem Header="Open Containing Folder" Click="OpenFolder_Click"/>
+                                    <MenuItem Header="Move to..." Click="MoveTo_Click"/>
                                 </ContextMenu>
                             </DataGrid.ContextMenu>
                             <DataGrid.Columns>
