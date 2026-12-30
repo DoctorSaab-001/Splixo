@@ -61,6 +61,9 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
 
 enabled.addEventListener("change", async () => {
   await chrome.storage.local.set({ enabled: enabled.checked });
+  if (!enabled.checked && typeof chrome.downloads?.setShelfEnabled === "function") {
+    try { await chrome.downloads.setShelfEnabled(true); } catch {}
+  }
   setStatusMessage(enabled.checked
     ? "Splixo will capture supported downloads."
     : "Browser download capture is off.");

@@ -2,6 +2,17 @@ const DEFAULT_EXTENSIONS = "*";
 const altPressedTabs = new Set();
 const capturingDownloads = new Set();
 const acceptedDownloads = new Set();
+const preemptedDownloads = new Set();
+const restartingBrowserDownloads = new Set();
+// Cached read-only snapshot so chrome.downloads.onCreated can preempt synchronously
+// before any slow async storage/cookie/fetch work.
+let captureState = {
+  enabled: true,
+  extensions: DEFAULT_EXTENSIONS,
+  excludedSites: "",
+  splixoURL: "",
+  connected: false,
+};
 const requestHeadersByURL = new Map();
 const REQUEST_HEADER_CACHE_TTL_MS = 15_000;
 const MAX_CACHED_REQUEST_URLS = 512;
@@ -163,6 +174,68 @@ async function captureEnabledFor(value) {
   return !extension || allowed.includes("*") || allowed.includes(extension);
 }
 
+async function refreshCaptureState() {
+  try {
+    const [settings, urlRecord] = await Promise.all([
+      chrome.storage.local.get({ enabled: true, extensions: DEFAULT_EXTENSIONS, excludedSites: "" }),
+      chrome.storage.local.get({ splixoURL: "" }),
+    ]);
+    const splixoURL = typeof urlRecord.splixoURL === "string" ? urlRecord.splixoURL : "";
+    const connected = splixoURL ? await splixoIsReady(splixoURL).catch(() => false) : false;
+    captureState = {
+      enabled: settings.enabled !== false,
+      extensions: settings.extensions || DEFAULT_EXTENSIONS,
+      excludedSites: settings.excludedSites || "",
+      splixoURL,
+      connected,
+    };
+  } catch {
+    // Keep last known-good snapshot.
+  }
+}
+
+function cachedExcludedSites() {
+  return splitStoredList(captureState.excludedSites).map((site) => site.replace(/^\*\./, ""));
+}
+
+function canPreemptBrowserDownload(item) {
+  if (!item || !Number.isInteger(item.id) || !item.url || !/^https?:\/\//i.test(item.url)) return false;
+  if (capturingDownloads.has(item.id) || acceptedDownloads.has(item.id) ||
+      preemptedDownloads.has(item.id) || restartingBrowserDownloads.has(item.id)) return false;
+  if (altPressedTabs.has(item.tabId)) return false;
+  if (!captureState.enabled || !captureState.connected || !captureState.splixoURL) return false;
+  const excluded = cachedExcludedSites();
+  if (isSiteExcluded(item.finalUrl || item.url, excluded) || isSiteExcluded(item.referrer, excluded)) return false;
+  const allowed = splitStoredList(captureState.extensions || DEFAULT_EXTENSIONS)
+    .map((extension) => extension.replace(/^\./, ""))
+    .filter(Boolean);
+  const extension = extensionOf(item.filename || browserFilename(item.finalUrl || item.url) || "");
+  return Boolean(extension) && (allowed.includes("*") || allowed.includes(extension));
+}
+
+function tryDisableDownloadShelf() {
+  try {
+    // Best-effort, feature-detected; unsupported browsers still have the entry erased.
+    if (typeof chrome.downloads.setShelfEnabled !== "function") return;
+    const result = chrome.downloads.setShelfEnabled(false);
+    if (result && typeof result.catch === "function") result.catch(() => {});
+  } catch {
+    // Optional API unavailable or rejected; history erase already removed the entry.
+  }
+}
+
+async function appendResultWarning(warning) {
+  if (!warning) return;
+  const current = await chrome.storage.local.get({ lastResult: "" });
+  await setResult(`${current.lastResult || "Download handled."} ${warning}`.trim());
+}
+
+function pruneTrackingSets() {
+  for (const set of [acceptedDownloads, preemptedDownloads, restartingBrowserDownloads]) {
+    while (set.size > 512) set.delete(set.values().next().value);
+  }
+}
+
 async function splixoIsReady(splixoURL) {
   const response = await fetch(`${splixoURL}/api/browser-integration`);
   if (!response.ok) return false;
@@ -197,6 +270,8 @@ async function ensureSplixo() {
   for (let attempt = 0; attempt < 30; attempt++) {
     try {
       if (await splixoIsReady(splixoURL)) {
+        captureState.splixoURL = splixoURL;
+        captureState.connected = true;
         return splixoURL;
       }
     } catch {
@@ -227,25 +302,78 @@ function browserFilename(path) {
   return typeof path === "string" ? path.split(/[\\/]/).pop() || "" : "";
 }
 
-async function captureDownload(item, allowPending = false) {
-  if (!item.url || !/^https?:\/\//i.test(item.url) ||
-      (!allowPending && item.state !== "in_progress") ||
-      acceptedDownloads.has(item.id)) return;
-  if (capturingDownloads.has(item.id)) return;
-  if (altPressedTabs.has(item.tabId)) return;
-  const settings = await chrome.storage.local.get({ excludedSites: "" });
-  const excludedSites = splitStoredList(settings.excludedSites).map((site) => site.replace(/^\*\./, ""));
-  if (isSiteExcluded(item.finalUrl || item.url, excludedSites) || isSiteExcluded(item.referrer, excludedSites)) {
-    return;
+async function finalizeBrowserDownloadRemoval(id) {
+  if (!Number.isInteger(id)) return "";
+  try {
+    const [current] = await chrome.downloads.search({ id });
+    if (!current) return ""; // Already erased by the duplicate-resolution path.
+    if (current.state === "in_progress" || current.state === "interrupted") {
+      await chrome.downloads.cancel(id).catch(() => {});
+    }
+    const erased = await chrome.downloads.erase({ id });
+    const ok = erased.includes(id);
+    await chrome.storage.local.set({ lastEraseSucceeded: ok });
+    if (!ok) {
+      const warning = "Brave's canceled history entry may still be visible.";
+      await appendResultWarning(warning);
+      return warning;
+    }
+    tryDisableDownloadShelf();
+    return "";
+  } catch (error) {
+    await recordDiagnostic(error);
+    await chrome.storage.local.set({ lastEraseSucceeded: false });
+    const warning = "Brave may still show the canceled download in history.";
+    await appendResultWarning(warning);
+    return warning;
   }
-  if (!(await captureEnabledFor(item.filename || item.finalUrl || item.url))) return;
+}
+
+async function fallbackToBrowserDownload(item) {
+  const url = item.finalUrl || item.url;
+  try {
+    await chrome.downloads.erase({ id: item.id }).catch(() => {});
+  } catch {
+    // Ignore: nothing to clean up if the canceled entry was already gone.
+  }
+  try {
+    const newId = await chrome.downloads.download({
+      url,
+      filename: item.filename || undefined,
+      referrer: item.referrer || undefined,
+      saveAs: false,
+    });
+    restartingBrowserDownloads.add(newId);
+    await appendResultWarning("Splixo could not accept this file; Brave is handling the download instead.");
+  } catch (error) {
+    await recordDiagnostic(error);
+    await setResult("Splixo could not accept this download and Brave could not restart it. Retry the link.", true);
+  }
+}
+
+async function captureDownload(item, { preempted = false, allowPending = false } = {}) {
+  if (!item?.url || !/^https?:\/\//i.test(item.url) ||
+      acceptedDownloads.has(item.id) || capturingDownloads.has(item.id) ||
+      restartingBrowserDownloads.has(item.id)) return;
+  if (altPressedTabs.has(item.tabId)) return;
+  // Synchronous guard: no await before adding to capturingDownloads.
   capturingDownloads.add(item.id);
   let handoffAccepted = false;
+  let shouldFallbackToBrave = false;
   try {
-    // Pause browser download immediately so Brave doesn't race ahead during handoff.
-    await chrome.downloads.pause(item.id).catch(() => {});
+    if (!preempted) {
+      // Cold start / unknown state: verify eligibility BEFORE pausing any Brave download.
+      const settings = await chrome.storage.local.get({ excludedSites: "" });
+      const excludedSites = splitStoredList(settings.excludedSites).map((site) => site.replace(/^\*\./, ""));
+      if (isSiteExcluded(item.finalUrl || item.url, excludedSites) ||
+          isSiteExcluded(item.referrer, excludedSites)) return;
+      if (!(await captureEnabledFor(item.filename || item.finalUrl || item.url))) return;
+      // Pause immediately once eligible, before slow handoff work.
+      await chrome.downloads.pause(item.id).catch(() => {});
+    }
     const [latest] = await chrome.downloads.search({ id: item.id });
     const current = latest || item;
+    if (!preempted && !allowPending && current.state !== "in_progress") return;
     const result = await forwardToSplixo(
       current.finalUrl || current.url || item.url,
       current.referrer || item.referrer,
@@ -254,12 +382,18 @@ async function captureDownload(item, allowPending = false) {
     if (result.accepted) {
       acceptedDownloads.add(item.id);
       handoffAccepted = true;
-    }
-  } finally {
-    if (!handoffAccepted) {
+      await finalizeBrowserDownloadRemoval(item.id);
+    } else if (preempted) {
+      // Splixo refused after we paused/canceled: erase the canceled shell and let
+      // Brave perform a fresh download so nothing is lost or left in history.
+      shouldFallbackToBrave = true;
+    } else {
       await chrome.downloads.resume(item.id).catch(() => {});
     }
+  } finally {
+    if (shouldFallbackToBrave) await fallbackToBrowserDownload(item);
     capturingDownloads.delete(item.id);
+    pruneTrackingSets();
   }
 }
 
@@ -311,7 +445,11 @@ async function forwardToSplixo(url, referer = "", browserItem, requestedFilename
           interfaceIndices,
         });
         const resolved = await waitForBrowserDuplicatePrompt(splixoURL, prompt.id);
-        if (!resolved || resolved.status === "expired" || resolved.status === "cancelled") {
+        if (resolved?.status === "cancelled" || resolved?.action === "cancel") {
+          await setResult(browserDuplicateResolvedMessage(resolved, filename || browserFilename(url) || "download"));
+          return { accepted: true, duplicate: true, dismissed: true };
+        }
+        if (!resolved || resolved.status === "expired") {
           await setResult("Duplicate prompt was not handled in Splixo; the browser download will continue.");
           return { accepted: false, duplicate: true };
         }
@@ -348,26 +486,14 @@ async function forwardToSplixo(url, referer = "", browserItem, requestedFilename
     let historyWarning = "";
     if (browserItem) {
       const [current] = await chrome.downloads.search({ id: browserItem.id });
-      if (current?.state === "in_progress") {
-        try {
-          await chrome.downloads.cancel(browserItem.id);
-          browserWasCanceled = true;
-        } catch (error) {
+      if (current) {
+        const cancelError = await chrome.downloads.cancel(browserItem.id).catch((error) => error);
+        if (cancelError) {
           if (acceptedDownloadID && !isTorrent) await cancelSplixoDownload(acceptedDownloadID, splixoURL);
-          throw error;
+          throw cancelError;
         }
-        try {
-          const erased = await chrome.downloads.erase({ id: browserItem.id });
-          const eraseSucceeded = erased.includes(browserItem.id);
-          await chrome.storage.local.set({ lastEraseSucceeded: eraseSucceeded });
-          if (!eraseSucceeded) {
-            historyWarning = "Brave's canceled history entry may still be visible.";
-          }
-        } catch (error) {
-          await recordDiagnostic(error);
-          await chrome.storage.local.set({ lastEraseSucceeded: false });
-          historyWarning = "Brave may still show the canceled download in history.";
-        }
+        browserWasCanceled = true;
+        historyWarning = await finalizeBrowserDownloadRemoval(browserItem.id);
       }
     }
     await reportConnection(splixoURL);
@@ -440,24 +566,25 @@ async function maybeCancelBrowserAfterResolvedDuplicate(browserDownloadId, resol
   if (!Number.isInteger(browserDownloadId)) return "";
   const [browserItem] = await chrome.downloads.search({ id: browserDownloadId });
   if (!browserItem) return "";
-  if (browserItem.state !== "in_progress") {
+  if (browserItem.state !== "in_progress" && browserItem.state !== "interrupted") {
     if (browserItem.state === "complete") return " The browser copy finished while you were choosing and was left in place.";
     return "";
   }
   try {
-    await chrome.downloads.cancel(browserDownloadId);
+    await chrome.downloads.cancel(browserDownloadId).catch(() => {});
   } catch (error) {
     await recordDiagnostic(error);
-    if (resolved && resolved.transferId && (resolved.action === "add" || resolved.action === "overwrite")) {
-      try { await cancelSplixoDownload(resolved.transferId, splixoURL); } catch {}
-    }
-    return " Could not stop the browser copy.";
   }
-  try {
-    const erased = await chrome.downloads.erase({ id: browserDownloadId });
-    if (!erased.includes(browserDownloadId)) return " The canceled browser entry may remain in history.";
-  } catch {
-    return " The canceled browser entry may remain in history.";
+  const warning = await finalizeBrowserDownloadRemoval(browserDownloadId);
+  if (warning) return ` ${warning}`;
+  // If browser cancellation failed, undo the Splixo transfer so the file is not lost.
+  if (browserItem.state === "in_progress" && resolved && resolved.transferId &&
+      (resolved.action === "add" || resolved.action === "overwrite")) {
+    const [after] = await chrome.downloads.search({ id: browserDownloadId });
+    if (after?.state === "in_progress") {
+      try { await cancelSplixoDownload(resolved.transferId, splixoURL); } catch {}
+      return " Could not stop the browser copy; the Splixo copy was rolled back.";
+    }
   }
   return "";
 }
@@ -565,11 +692,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 });
 
 chrome.downloads.onCreated.addListener((item) => {
-  void captureDownload(item);
+  // Layer 2: preempt synchronously BEFORE any slow async work so Brave never leaves
+  // an in-progress or canceled entry in brave://downloads.
+  const preempted = canPreemptBrowserDownload(item);
+  if (preempted) {
+    preemptedDownloads.add(item.id);
+    void chrome.downloads.pause(item.id).catch(() => {});
+    void chrome.downloads.cancel(item.id).catch(() => {});
+  }
+  void captureDownload(item, { preempted });
 });
 
 chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
-  void captureDownload(item, true).catch((error) => {
+  void captureDownload(item, { allowPending: true }).catch((error) => {
     void recordDiagnostic(error);
     void setResult("Could not inspect this browser download.", true);
   });
@@ -577,6 +712,9 @@ chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
 });
 
 chrome.downloads.onChanged.addListener((delta) => {
+  if (delta.state?.current === "complete" || delta.state?.current === "interrupted") {
+    restartingBrowserDownloads.delete(delta.id);
+  }
   if (delta.state?.current !== "in_progress" && !delta.url?.current) return;
   void chrome.downloads.search({ id: delta.id })
     .then(([item]) => item && captureDownload(item))
@@ -586,23 +724,33 @@ chrome.downloads.onChanged.addListener((delta) => {
     });
 });
 
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && (changes.enabled || changes.extensions || changes.excludedSites || changes.splixoURL)) {
+    void refreshCaptureState();
+  }
+});
+
 chrome.runtime.onInstalled.addListener(() => {
   chrome.alarms.create("splixo-browser-status", { periodInMinutes: 0.5 });
+  void refreshCaptureState();
   void reportConnection();
 });
 
 chrome.runtime.onStartup.addListener(() => {
   chrome.alarms.create("splixo-browser-status", { periodInMinutes: 0.5 });
+  void refreshCaptureState();
   void reportConnection();
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === "splixo-browser-status") {
+    void refreshCaptureState();
     void reportConnection();
   }
 });
 
 chrome.alarms.create("splixo-browser-status", { periodInMinutes: 0.5 });
+void refreshCaptureState();
 void reportConnection();
 
 chrome.tabs.onRemoved.addListener((tabId) => {
