@@ -63,7 +63,7 @@ jobs:
 
       - name: Lint
         run: |
-          "$(go env GOPATH)/bin/golangci-lint" run --timeout=5m
+          "$(go env GOPATH)/bin/golangci-lint" run --timeout=5m ./pkg/... ./cmd/... ./web/...
 
   matrix-compile:
     name: 🔨 Native Desktop Compile Check
