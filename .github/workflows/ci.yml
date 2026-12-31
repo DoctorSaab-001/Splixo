@@ -131,3 +131,38 @@ jobs:
       - name: 🔨 Compile macOS native UI
         if: matrix.os == 'darwin'
         run: swiftc -target ${{ matrix.arch }}-apple-macos12.0 -framework AppKit -framework SwiftUI native/macos/SplixoNative.swift -o bin/SplixoNative
+
+  windows-native:
+    name: Windows Native Build
+    runs-on: windows-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build native windows
+        run: dotnet build native/windows -c Release
+
+  extension-validate:
+    name: Browser Extension Validation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Validate extension manifest
+        run: |
+          node -e "const m=require('./browser-extension/manifest.json'); console.log('manifest ok', m.version, m.manifest_version); if (m.manifest_version !== 3) process.exit(1);"

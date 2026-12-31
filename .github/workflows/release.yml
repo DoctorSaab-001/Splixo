@@ -244,7 +244,7 @@ jobs:
           $env:CGO_ENABLED = "0"
           go build -tags production -trimpath "-ldflags=-s -w -H=windowsgui -X main.version=$env:VERSION" -o "$stage\Splixo.exe" ./cmd/splixo-client
           if ($LASTEXITCODE -ne 0) { throw "Splixo Windows build failed." }
-          go build -tags production -trimpath "-ldflags=-s -w -H=windowsgui -X main.version=$env:VERSION" -o "$stage\SplixoNativeHost.exe" ./cmd/splixo-client
+          go build -tags production -trimpath "-ldflags=-s -w -X main.version=$env:VERSION" -o "$stage\SplixoNativeHost.exe" ./cmd/splixo-client
           if ($LASTEXITCODE -ne 0) { throw "Splixo Native Messaging host build failed." }
           Copy-Item README.md, LICENSE, assets\icon.ico -Destination $stage
           Copy-Item configs -Destination $stage -Recurse

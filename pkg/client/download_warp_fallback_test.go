@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -120,12 +119,13 @@ func TestRestoreBoundNetworksAfterPreflightGuardsWARPConflict(t *testing.T) {
 	makeTask := func() *downloadTask {
 		ctx, cancel := context.WithCancel(context.Background())
 		t.Cleanup(cancel)
-		return &downloadTask{
+		task := &downloadTask{
 			ctx:              ctx,
-			singlePath:       makeAtomicBool(true),
 			fallbackNetworks: []DownloadNetwork{{InterfaceIndex: 9, Name: "Ethernet", Address: "127.0.0.1"}},
 			routeHealth:      &downloadRouteHealth{},
 		}
+		task.singlePath.Store(true)
+		return task
 	}
 
 	// Active conflict (connected): must not restore/rebind.
@@ -179,11 +179,4 @@ func TestCurrentWARPStatusUsesInjectedSeam(t *testing.T) {
 	if warpRouterConflictActive(got) {
 		t.Fatalf("expected inactive conflict status, got %+v", got)
 	}
-}
-
-
-func makeAtomicBool(v bool) atomic.Bool {
-	var b atomic.Bool
-	b.Store(v)
-	return b
 }
