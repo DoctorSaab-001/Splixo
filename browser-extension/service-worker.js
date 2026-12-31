@@ -3,16 +3,21 @@ const altPressedTabs = new Set();
 const capturingDownloads = new Set();
 const acceptedDownloads = new Set();
 const preemptedDownloads = new Set();
+const preemptPromises = new Map();
 const restartingBrowserDownloads = new Set();
-// Cached read-only snapshot so chrome.downloads.onCreated can preempt synchronously
-// before any slow async storage/cookie/fetch work.
+const CONTEXT_MENU_ID = "splixo-download-with";
+// Cached read-only snapshot so chrome.downloads.onCreated/onDeterminingFilename
+// can preempt synchronously before any slow async storage/cookie/fetch work.
 let captureState = {
   enabled: true,
   extensions: DEFAULT_EXTENSIONS,
   excludedSites: "",
+  bypassDomains: [],
   splixoURL: "",
   connected: false,
 };
+let lastProxySignature = "";
+let lastDownloadUiHidden = null;
 const requestHeadersByURL = new Map();
 const REQUEST_HEADER_CACHE_TTL_MS = 15_000;
 const MAX_CACHED_REQUEST_URLS = 512;
@@ -174,6 +179,140 @@ async function captureEnabledFor(value) {
   return !extension || allowed.includes("*") || allowed.includes(extension);
 }
 
+function normalizeSiteList(raw) {
+  return splitStoredList(raw)
+    .map((site) => site.replace(/^\*\./, "").replace(/^\.+/, ""))
+    .filter(Boolean);
+}
+
+function buildInterceptPAC(port, bypassDomains) {
+  const bypass = JSON.stringify(bypassDomains || []);
+  return `function FindProxyForURL(url, host) {
+  if (!host) return "DIRECT";
+  host = host.toLowerCase();
+  if (host === "localhost" || host === "127.0.0.1" || host === "::1" ||
+      host === "[::1]" || isPlainHostName(host)) return "DIRECT";
+  if (host === "local" || dnsDomainIs(host, ".localhost") || dnsDomainIs(host, ".local") ||
+      dnsDomainIs(host, ".lan") || dnsDomainIs(host, ".internal") ||
+      dnsDomainIs(host, ".home.arpa")) return "DIRECT";
+  if (isPrivateIPv4(host)) return "DIRECT";
+  var bypass = ${bypass};
+  for (var i = 0; i < bypass.length; i++) {
+    var d = String(bypass[i]).toLowerCase();
+    if (!d) continue;
+    if (d.indexOf("/") !== -1) continue;
+    if (host === d || dnsDomainIs(host, "." + d)) return "DIRECT";
+  }
+  return "PROXY 127.0.0.1:${Number(port)}; DIRECT";
+}
+function isPrivateIPv4(host) {
+  var parts = host.split(".");
+  if (parts.length !== 4) return false;
+  var a = parseInt(parts[0], 10);
+  var b = parseInt(parts[1], 10);
+  if (isNaN(a) || isNaN(b)) return false;
+  if (a === 10 || a === 127) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  return false;
+}
+`;
+}
+
+async function fetchInterceptStatus(splixoURL) {
+  if (!splixoURL) return null;
+  try {
+    const response = await fetch(`${splixoURL}/api/intercept/status`, { cache: "no-store" });
+    if (!response.ok) return null;
+    return await response.json();
+  } catch {
+    return null;
+  }
+}
+
+async function applyDownloadUiState(captureEnabled) {
+  if (!chrome.downloads) return;
+  const hideUi = Boolean(captureEnabled);
+  if (lastDownloadUiHidden === hideUi) return;
+  let handled = false;
+  if (typeof chrome.downloads.setUiOptions === "function") {
+    try {
+      const result = chrome.downloads.setUiOptions({ enabled: !hideUi });
+      if (result && typeof result.catch === "function") result.catch(() => {});
+      handled = true;
+    } catch {
+      // Fall through to the legacy shelf toggle below.
+    }
+  }
+  if (!handled && typeof chrome.downloads.setShelfEnabled === "function") {
+    try {
+      // Deprecated fallback only for builds without downloads.ui support.
+      const result = chrome.downloads.setShelfEnabled(!hideUi);
+      if (result && typeof result.catch === "function") result.catch(() => {});
+    } catch {
+      // Optional API unavailable or rejected; history erase still cleans up.
+    }
+  }
+  lastDownloadUiHidden = hideUi;
+  console.info(`[Splixo L2] Download UI ${hideUi ? "suppressed" : "restored"} (${handled ? "setUiOptions" : "fallback"})`);
+}
+
+async function syncProxyRouting(intercept, settings) {
+  const proxyApi = chrome.proxy?.settings;
+  if (!proxyApi) return;
+  const active = Boolean(
+    intercept &&
+    settings.enabled !== false &&
+    intercept.enabled === true &&
+    intercept.running === true &&
+    intercept.caTrusted === true &&
+    Number(intercept.port) > 0
+  );
+  try {
+    if (active) {
+      const bypass = Array.from(new Set([
+        ...normalizeSiteList(settings.excludedSites),
+        ...(Array.isArray(intercept.bypassDomains) ? intercept.bypassDomains.map((item) => String(item).toLowerCase()) : []),
+      ].filter(Boolean)));
+      const port = Number(intercept.port);
+      const signature = `pac:${port}:${bypass.join(",")}`;
+      if (signature === lastProxySignature) return;
+      await proxyApi.set({
+        value: { mode: "pac_script", pacScript: { data: buildInterceptPAC(port, bypass) } },
+        scope: "regular",
+      });
+      lastProxySignature = signature;
+      console.info(`[Splixo Proxy] Zero-Trace routing via 127.0.0.1:${port} with DIRECT fallback (${bypass.length} bypass domains)`);
+    } else {
+      if (lastProxySignature === "direct") return;
+      await proxyApi.clear({ scope: "regular" });
+      lastProxySignature = "direct";
+      console.info("[Splixo Proxy] Zero-Trace intercept inactive; browser proxy cleared (direct)");
+    }
+  } catch (error) {
+    console.info(`[Splixo Proxy] Could not update browser proxy: ${redactDiagnosticText(error instanceof Error ? error.message : error)}`);
+  }
+}
+
+async function syncExcludedSitesToIntercept(splixoURL, rawExcludedSites, backendBypassDomains) {
+  const userSites = normalizeSiteList(rawExcludedSites);
+  if (!splixoURL || userSites.length === 0) return;
+  const existing = new Set((backendBypassDomains || []).map((domain) => String(domain).toLowerCase()));
+  const missing = userSites.filter((site) => !existing.has(site) && !site.includes("/"));
+  if (missing.length === 0) return;
+  try {
+    await fetch(`${splixoURL}/api/intercept/bypass`, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain" },
+      body: JSON.stringify({ bypassDomains: [...existing, ...missing] }),
+    });
+  } catch {
+    // Best-effort sync; the extension still applies excludedSites in its own PAC.
+  }
+}
+
 async function refreshCaptureState() {
   try {
     const [settings, urlRecord] = await Promise.all([
@@ -182,20 +321,31 @@ async function refreshCaptureState() {
     ]);
     const splixoURL = typeof urlRecord.splixoURL === "string" ? urlRecord.splixoURL : "";
     const connected = splixoURL ? await splixoIsReady(splixoURL).catch(() => false) : false;
+    const intercept = connected ? await fetchInterceptStatus(splixoURL) : null;
+    const bypassDomains = Array.isArray(intercept?.bypassDomains)
+      ? intercept.bypassDomains.map((domain) => String(domain).toLowerCase()).filter(Boolean)
+      : [];
     captureState = {
       enabled: settings.enabled !== false,
       extensions: settings.extensions || DEFAULT_EXTENSIONS,
       excludedSites: settings.excludedSites || "",
+      bypassDomains,
       splixoURL,
       connected,
     };
+    await applyDownloadUiState(captureState.enabled);
+    await syncProxyRouting(intercept, settings);
+    if (connected) await syncExcludedSitesToIntercept(splixoURL, settings.excludedSites, bypassDomains);
   } catch {
     // Keep last known-good snapshot.
   }
 }
 
 function cachedExcludedSites() {
-  return splitStoredList(captureState.excludedSites).map((site) => site.replace(/^\*\./, ""));
+  return Array.from(new Set([
+    ...normalizeSiteList(captureState.excludedSites),
+    ...(captureState.bypassDomains || []),
+  ]));
 }
 
 function canPreemptBrowserDownload(item) {
@@ -214,14 +364,9 @@ function canPreemptBrowserDownload(item) {
 }
 
 function tryDisableDownloadShelf() {
-  try {
-    // Best-effort, feature-detected; unsupported browsers still have the entry erased.
-    if (typeof chrome.downloads.setShelfEnabled !== "function") return;
-    const result = chrome.downloads.setShelfEnabled(false);
-    if (result && typeof result.catch === "function") result.catch(() => {});
-  } catch {
-    // Optional API unavailable or rejected; history erase already removed the entry.
-  }
+  // Primary suppression is chrome.downloads.setUiOptions({ enabled: false });
+  // applyDownloadUiState falls back to the legacy shelf toggle only when needed.
+  void applyDownloadUiState(captureState.enabled);
 }
 
 async function appendResultWarning(warning) {
@@ -310,8 +455,16 @@ async function finalizeBrowserDownloadRemoval(id) {
     if (current.state === "in_progress" || current.state === "interrupted") {
       await chrome.downloads.cancel(id).catch(() => {});
     }
-    const erased = await chrome.downloads.erase({ id });
-    const ok = erased.includes(id);
+    // Bounded poll: Brave needs a moment to transition the canceled item to
+    // "interrupted" before erase reliably removes the history row.
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const [latest] = await chrome.downloads.search({ id }).catch(() => []);
+      if (!latest) return "";
+      if (latest.state === "interrupted" || latest.state === "complete") break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    const erased = await chrome.downloads.erase({ id }).catch(() => []);
+    const ok = Array.isArray(erased) && erased.includes(id);
     await chrome.storage.local.set({ lastEraseSucceeded: ok });
     if (!ok) {
       const warning = "Brave's canceled history entry may still be visible.";
@@ -329,8 +482,38 @@ async function finalizeBrowserDownloadRemoval(id) {
   }
 }
 
+function preemptBrowserDownload(id) {
+  if (!Number.isInteger(id)) return Promise.resolve();
+  const existing = preemptPromises.get(id);
+  if (existing) return existing;
+  const task = (async () => {
+    console.info(`[Splixo L2] Cancel + erase browser download ${id}`);
+    await chrome.downloads.pause(id).catch(() => {});
+    await chrome.downloads.cancel(id).catch(() => {});
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const [current] = await chrome.downloads.search({ id }).catch(() => []);
+      if (!current) {
+        preemptedDownloads.delete(id);
+        return;
+      }
+      if (current.state === "interrupted" || current.state === "complete") break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    const erased = await chrome.downloads.erase({ id }).catch(() => []);
+    if (Array.isArray(erased) && erased.includes(id)) {
+      preemptedDownloads.delete(id);
+      console.info(`[Splixo L2] Removed browser download entry ${id}`);
+    } else {
+      console.info(`[Splixo L2] Awaiting state change to erase browser download ${id}`);
+    }
+  })().finally(() => preemptPromises.delete(id));
+  preemptPromises.set(id, task);
+  return task;
+}
+
 async function fallbackToBrowserDownload(item) {
   const url = item.finalUrl || item.url;
+  preemptedDownloads.delete(item.id);
   try {
     await chrome.downloads.erase({ id: item.id }).catch(() => {});
   } catch {
@@ -693,18 +876,26 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
 chrome.downloads.onCreated.addListener((item) => {
   // Layer 2: preempt synchronously BEFORE any slow async work so Brave never leaves
-  // an in-progress or canceled entry in brave://downloads.
+  // an in-progress or canceled entry in brave://downloads. Runs only for domains
+  // the local intercept proxy bypassed (local/LAN, banks, excluded sites).
   const preempted = canPreemptBrowserDownload(item);
   if (preempted) {
     preemptedDownloads.add(item.id);
-    void chrome.downloads.pause(item.id).catch(() => {});
-    void chrome.downloads.cancel(item.id).catch(() => {});
+    console.info(`[Splixo L2] onCreated preempting browser download ${item.id}`);
+    void preemptBrowserDownload(item.id);
   }
   void captureDownload(item, { preempted });
 });
 
 chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
-  void captureDownload(item, { allowPending: true }).catch((error) => {
+  const wasPreempted = preemptedDownloads.has(item.id);
+  const preempted = wasPreempted || canPreemptBrowserDownload(item);
+  if (preempted) {
+    preemptedDownloads.add(item.id);
+    if (!wasPreempted) console.info(`[Splixo L2] onDeterminingFilename preempting browser download ${item.id}`);
+    void preemptBrowserDownload(item.id);
+  }
+  void captureDownload(item, { preempted, allowPending: true }).catch((error) => {
     void recordDiagnostic(error);
     void setResult("Could not inspect this browser download.", true);
   });
@@ -714,6 +905,16 @@ chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
 chrome.downloads.onChanged.addListener((delta) => {
   if (delta.state?.current === "complete" || delta.state?.current === "interrupted") {
     restartingBrowserDownloads.delete(delta.id);
+    if (preemptedDownloads.has(delta.id)) {
+      // Canceled shell reached a terminal state; erase the row and make sure it
+      // never lingers in brave://downloads.
+      void preemptBrowserDownload(delta.id);
+      return;
+    }
+  }
+  if (preemptedDownloads.has(delta.id)) {
+    void preemptBrowserDownload(delta.id);
+    return;
   }
   if (delta.state?.current !== "in_progress" && !delta.url?.current) return;
   void chrome.downloads.search({ id: delta.id })
@@ -730,14 +931,52 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
 });
 
+function contextMenuFilename(rawURL) {
+  try {
+    const parsed = new URL(rawURL);
+    const base = parsed.pathname.split("/").pop() || "";
+    return decodeURIComponent(base);
+  } catch {
+    return "";
+  }
+}
+
+function setupContextMenu() {
+  if (!chrome.contextMenus?.create) return;
+  chrome.contextMenus.removeAll(() => {
+    chrome.contextMenus.create({
+      id: CONTEXT_MENU_ID,
+      title: "Download with Splixo",
+      contexts: ["link", "video", "audio"],
+    }, () => {
+      // Reading lastError clears benign duplicate-ID errors after worker restarts.
+      void chrome.runtime.lastError;
+    });
+  });
+}
+
+chrome.contextMenus.onClicked.addListener((info, tab) => {
+  if (!info || info.menuItemId !== CONTEXT_MENU_ID) return;
+  const url = info.linkUrl || info.srcUrl || info.pageUrl || "";
+  if (!/^(https?|magnet):/i.test(url)) return;
+  const isMagnet = /^magnet:/i.test(url);
+  console.info(`[Splixo L1] Context menu handoff (${isMagnet ? "magnet" : "http"})`);
+  const filename = isMagnet ? "" : contextMenuFilename(url);
+  void forwardToSplixo(url, info.pageUrl || tab?.url || "", undefined, filename).then((result) => {
+    if (!result?.accepted) void setResult("Could not start the context-menu download in Splixo.", true);
+  });
+});
+
 chrome.runtime.onInstalled.addListener(() => {
   chrome.alarms.create("splixo-browser-status", { periodInMinutes: 0.5 });
+  setupContextMenu();
   void refreshCaptureState();
   void reportConnection();
 });
 
 chrome.runtime.onStartup.addListener(() => {
   chrome.alarms.create("splixo-browser-status", { periodInMinutes: 0.5 });
+  setupContextMenu();
   void refreshCaptureState();
   void reportConnection();
 });
@@ -750,6 +989,8 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 });
 
 chrome.alarms.create("splixo-browser-status", { periodInMinutes: 0.5 });
+setupContextMenu();
+void chrome.storage.local.get({ enabled: true }).then((stored) => applyDownloadUiState(stored.enabled !== false)).catch(() => {});
 void refreshCaptureState();
 void reportConnection();
 

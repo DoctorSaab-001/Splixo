@@ -107,6 +107,7 @@
       if (!captureSettings.enabled) return;
       event.preventDefault();
       event.stopPropagation();
+      console.info("[Splixo L1] Magnet click intercepted before Brave download engine");
       void splixoIsReady().then(async (ready) => {
         if (!ready) {
           fallbackToBrave(link.href, "");
@@ -141,6 +142,7 @@
     // Preempt immediately: no await before preventDefault/stopPropagation.
     event.preventDefault();
     event.stopPropagation();
+    console.info(`[Splixo L1] Link click intercepted for ${url.hostname}`);
     void (async () => {
       try {
         const result = await chrome.runtime.sendMessage({
@@ -192,6 +194,7 @@
     button.innerHTML = "<span aria-hidden='true'>↓</span> Download with Splixo";
     button.addEventListener("click", () => {
       if (!host.dataset.url) return;
+      console.info("[Splixo L1] Media pill handoff started");
       void chrome.runtime.sendMessage({
         type: "splixo-media-download",
         url: host.dataset.url,
