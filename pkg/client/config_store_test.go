@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -67,6 +68,9 @@ func TestConfigStorePersistence(t *testing.T) {
 }
 
 func TestConfigStoreUsesSplixoAppDataPath(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("APPDATA-based config path is Windows-specific")
+	}
 	appData := t.TempDir()
 	t.Setenv("APPDATA", appData)
 
