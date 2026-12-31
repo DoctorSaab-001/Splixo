@@ -12,6 +12,7 @@
         Background="{StaticResource DeepCanvasBrush}"
         WindowStartupLocation="CenterScreen"
         Loaded="Window_Loaded"
+        PreviewKeyDown="Window_PreviewKeyDown"
         Closing="Window_Closing">
 
     <Window.Resources>
@@ -205,20 +206,20 @@
                                     <MenuItem Header="Add URL..." Click="AddUrl_Click"/>
                                     <MenuItem Header="Add Torrent or Magnet..." Click="AddTorrent_Click"/>
                                     <Separator/>
-                                    <MenuItem Header="Open File" Click="OpenFile_Click"/>
-                                    <MenuItem Header="Open Containing Folder" Click="OpenFolder_Click"/>
-                                    <MenuItem Header="Move to..." Click="MoveTo_Click"/>
+                                    <MenuItem x:Name="OverflowOpenFileMenuItem" Header="Open File" Click="OpenFile_Click"/>
+                                    <MenuItem x:Name="OverflowOpenFolderMenuItem" Header="Open Containing Folder" Click="OpenFolder_Click"/>
+                                    <MenuItem x:Name="MoveToMenuItem" Header="Move to..." Click="MoveTo_Click"/>
                                     <Separator/>
                                     <MenuItem Header="E_xit" Click="Exit_Click"/>
                                 </MenuItem>
                                 <MenuItem Header="_Tasks">
-                                    <MenuItem Header="Resume" Click="Resume_Click"/>
-                                    <MenuItem Header="Pause" Click="Pause_Click"/>
-                                    <MenuItem Header="Stop" Click="Stop_Click"/>
-                                    <MenuItem Header="Remove" Click="Remove_Click"/>
+                                    <MenuItem x:Name="OverflowResumeMenuItem" Header="Resume" Click="Resume_Click"/>
+                                    <MenuItem x:Name="OverflowPauseMenuItem" Header="Pause" Click="Pause_Click"/>
+                                    <MenuItem x:Name="OverflowStopMenuItem" Header="Stop" Click="Stop_Click"/>
+                                    <MenuItem x:Name="OverflowRemoveMenuItem" Header="Remove" Click="Remove_Click"/>
                                     <Separator/>
-                                    <MenuItem Header="Update Download URL..." Click="RefreshUrl_Click"/>
-                                    <MenuItem Header="Show Progress Window" Click="ShowProgressWindow_Click"/>
+                                    <MenuItem x:Name="OverflowUpdateUrlMenuItem" Header="Update Download URL..." Click="RefreshUrl_Click"/>
+                                    <MenuItem x:Name="OverflowShowProgressMenuItem" Header="Show Progress Window" Click="ShowProgressWindow_Click"/>
                                     <MenuItem Header="Refresh Now" Click="Refresh_Click"/>
                                 </MenuItem>
                                 <MenuItem Header="_Torrents">
@@ -622,25 +623,25 @@
                                         <TextBlock Text="Add Torrent"/>
                                     </StackPanel>
                                 </Button>
-                                <Button Style="{StaticResource SecondaryActionButton}" Click="Resume_Click" Margin="0,0,4,0">
+                                <Button x:Name="ResumeButton" Style="{StaticResource SecondaryActionButton}" Click="Resume_Click" Margin="0,0,4,0">
                                     <StackPanel Orientation="Horizontal">
                                         <TextBlock Text="&#xE768;" FontFamily="Segoe MDL2 Assets" FontSize="11" Margin="0,0,6,0" VerticalAlignment="Center" Foreground="#98B2C9"/>
                                         <TextBlock Text="Resume"/>
                                     </StackPanel>
                                 </Button>
-                                <Button Style="{StaticResource SecondaryActionButton}" Click="Pause_Click" Margin="0,0,4,0">
+                                <Button x:Name="PauseButton" Style="{StaticResource SecondaryActionButton}" Click="Pause_Click" Margin="0,0,4,0">
                                     <StackPanel Orientation="Horizontal">
                                         <TextBlock Text="&#xE769;" FontFamily="Segoe MDL2 Assets" FontSize="11" Margin="0,0,6,0" VerticalAlignment="Center" Foreground="#98B2C9"/>
                                         <TextBlock Text="Pause"/>
                                     </StackPanel>
                                 </Button>
-                                <Button Style="{StaticResource SecondaryActionButton}" Click="Stop_Click" Margin="0,0,4,0">
+                                <Button x:Name="StopButton" Style="{StaticResource SecondaryActionButton}" Click="Stop_Click" Margin="0,0,4,0">
                                     <StackPanel Orientation="Horizontal">
                                         <TextBlock Text="&#xE71A;" FontFamily="Segoe MDL2 Assets" FontSize="11" Margin="0,0,6,0" VerticalAlignment="Center" Foreground="#98B2C9"/>
                                         <TextBlock Text="Stop"/>
                                     </StackPanel>
                                 </Button>
-                                <Button Style="{StaticResource SecondaryActionButton}" Click="Remove_Click" Margin="0,0,4,0">
+                                <Button x:Name="RemoveButton" Style="{StaticResource SecondaryActionButton}" Click="Remove_Click" Margin="0,0,4,0">
                                     <StackPanel Orientation="Horizontal">
                                         <TextBlock Text="&#xE74D;" FontFamily="Segoe MDL2 Assets" FontSize="11" Margin="0,0,6,0" VerticalAlignment="Center" Foreground="#98B2C9"/>
                                         <TextBlock Text="Remove"/>
@@ -668,26 +669,31 @@
                                   Style="{StaticResource CardTransferGrid}"
                                   ItemsSource="{Binding VisibleTransfers}"
                                   SelectionMode="Extended"
+                                  SelectionUnit="FullRow"
+                                  CanUserSortColumns="True"
+                                  CanUserDeleteRows="False"
                                   SelectionChanged="TransferGrid_SelectionChanged"
-                                  MouseDoubleClick="TransferGrid_MouseDoubleClick"
-                                  KeyDown="TransferGrid_KeyDown">
+                                  PreviewMouseRightButtonDown="TransferGrid_PreviewMouseRightButtonDown"
+                                  ContextMenuOpening="TransferGrid_ContextMenuOpening"
+                                  MouseDoubleClick="TransferGrid_MouseDoubleClick">
                             <DataGrid.ContextMenu>
                                 <ContextMenu>
-                                    <MenuItem Header="Resume" Click="Resume_Click"/>
-                                    <MenuItem Header="Pause" Click="Pause_Click"/>
-                                    <MenuItem Header="Stop" Click="Stop_Click"/>
-                                    <MenuItem Header="Remove" Click="Remove_Click"/>
+                                    <MenuItem x:Name="GridResumeMenuItem" Header="Resume" Click="Resume_Click"/>
+                                    <MenuItem x:Name="GridPauseMenuItem" Header="Pause" Click="Pause_Click"/>
+                                    <MenuItem x:Name="GridStopMenuItem" Header="Stop" Click="Stop_Click"/>
+                                    <MenuItem x:Name="GridRemoveMenuItem" Header="Remove" Click="Remove_Click"/>
                                     <Separator/>
-                                    <MenuItem Header="Show Progress Window" Click="ShowProgressWindow_Click"/>
-                                    <MenuItem Header="Update URL..." Click="RefreshUrl_Click"/>
+                                    <MenuItem x:Name="GridShowProgressMenuItem" Header="Show Progress Window" Click="ShowProgressWindow_Click"/>
+                                    <MenuItem x:Name="GridUpdateUrlMenuItem" Header="Update URL..." Click="RefreshUrl_Click"/>
+                                    <MenuItem x:Name="GridCopyUrlMenuItem" Header="Copy URL" Click="CopyUrl_Click"/>
                                     <Separator/>
-                                    <MenuItem Header="Open File" Click="OpenFile_Click"/>
-                                    <MenuItem Header="Open Containing Folder" Click="OpenFolder_Click"/>
-                                    <MenuItem Header="Move to..." Click="MoveTo_Click"/>
+                                    <MenuItem x:Name="GridOpenFileMenuItem" Header="Open File" Click="OpenFile_Click"/>
+                                    <MenuItem x:Name="GridOpenFolderMenuItem" Header="Open Containing Folder" Click="OpenFolder_Click"/>
+                                    <MenuItem x:Name="TransferMoveToMenuItem" Header="Move to..." Click="MoveTo_Click"/>
                                 </ContextMenu>
                             </DataGrid.ContextMenu>
                             <DataGrid.Columns>
-                                <DataGridTemplateColumn Header="Name" Width="2.6*" MinWidth="230">
+                                <DataGridTemplateColumn Header="Name" SortMemberPath="Name" Width="2.6*" MinWidth="230">
                                     <DataGridTemplateColumn.CellTemplate>
                                         <DataTemplate>
                                             <Grid VerticalAlignment="Center">
@@ -721,7 +727,7 @@
                                     </DataGridTemplateColumn.CellTemplate>
                                 </DataGridTemplateColumn>
 
-                                <DataGridTextColumn Header="Size" Binding="{Binding SizeText}" Width="0.8*" MinWidth="78">
+                                <DataGridTextColumn Header="Size" Binding="{Binding SizeText}" SortMemberPath="Size" Width="0.8*" MinWidth="78">
                                     <DataGridTextColumn.ElementStyle>
                                         <Style TargetType="TextBlock">
                                             <Setter Property="Foreground" Value="#A2B5C7"/>
@@ -732,7 +738,7 @@
                                     </DataGridTextColumn.ElementStyle>
                                 </DataGridTextColumn>
 
-                                <DataGridTemplateColumn Header="Status" Width="0.95*" MinWidth="95">
+                                <DataGridTemplateColumn Header="Status" SortMemberPath="DisplayState" Width="0.95*" MinWidth="95">
                                     <DataGridTemplateColumn.CellTemplate>
                                         <DataTemplate>
                                             <TextBlock x:Name="StatusText"
@@ -763,11 +769,12 @@
                                 </DataGridTemplateColumn>
 
                                 <DataGridTemplateColumn Header="Progress"
+                                                        SortMemberPath="Progress"
                                                         Width="2.0*"
                                                         MinWidth="185"
                                                         CellTemplate="{StaticResource TransferProgressTemplate}"/>
 
-                                <DataGridTextColumn Header="Speed" Binding="{Binding RateText}" Width="0.95*" MinWidth="90">
+                                <DataGridTextColumn Header="Speed" Binding="{Binding RateText}" SortMemberPath="SpeedBps" Width="0.95*" MinWidth="90">
                                     <DataGridTextColumn.ElementStyle>
                                         <Style TargetType="TextBlock">
                                             <Setter Property="Foreground" Value="#DFEAF2"/>
@@ -778,7 +785,7 @@
                                     </DataGridTextColumn.ElementStyle>
                                 </DataGridTextColumn>
 
-                                <DataGridTextColumn Header="ETA" Binding="{Binding TimeLeftText}" Width="0.75*" MinWidth="74">
+                                <DataGridTextColumn Header="ETA" Binding="{Binding TimeLeftText}" SortMemberPath="SortEtaSeconds" Width="0.75*" MinWidth="74">
                                     <DataGridTextColumn.ElementStyle>
                                         <Style TargetType="TextBlock">
                                             <Setter Property="Foreground" Value="#9AB0C4"/>
@@ -789,7 +796,7 @@
                                     </DataGridTextColumn.ElementStyle>
                                 </DataGridTextColumn>
 
-                                <DataGridTextColumn Header="Connections" Binding="{Binding ConnectionsText}" Width="0.95*" MinWidth="92">
+                                <DataGridTextColumn Header="Connections" Binding="{Binding ConnectionsText}" SortMemberPath="SortConnections" Width="0.95*" MinWidth="92">
                                     <DataGridTextColumn.ElementStyle>
                                         <Style TargetType="TextBlock">
                                             <Setter Property="Foreground" Value="#B4C6D6"/>
@@ -1251,6 +1258,134 @@
                             </StackPanel>
                         </Border>
 
+                        <!-- Zero-Trace Browser Intercept Card -->
+                        <Border Background="{StaticResource CardRowBrush}"
+                                BorderBrush="{StaticResource CardBorderBrush}"
+                                BorderThickness="1"
+                                CornerRadius="10"
+                                Padding="18"
+                                Margin="0,0,0,14">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel>
+                                        <TextBlock Text="Zero-Trace Browser Intercept (Local CA)"
+                                                   FontSize="15"
+                                                   FontWeight="SemiBold"
+                                                   VerticalAlignment="Center"/>
+                                        <TextBlock Text="Local HTTPS proxy that answers download responses with HTTP 204 and hands them straight to Splixo, so Brave never creates a download bubble or history entry."
+                                                   FontSize="12"
+                                                   Foreground="{StaticResource MutedBrush}"
+                                                   TextWrapping="Wrap"
+                                                   Margin="0,4,12,0"/>
+                                    </StackPanel>
+                                    <Border x:Name="InterceptBadge"
+                                            Grid.Column="1"
+                                            Background="{StaticResource StatusPillAmberBgBrush}"
+                                            BorderBrush="{StaticResource StatusPillAmberBorderBrush}"
+                                            BorderThickness="1"
+                                            CornerRadius="12"
+                                            Padding="10,4"
+                                            VerticalAlignment="Top">
+                                        <StackPanel Orientation="Horizontal">
+                                            <Ellipse x:Name="InterceptBadgeDot"
+                                                     Width="7"
+                                                     Height="7"
+                                                     Fill="#F5C469"
+                                                     Margin="0,0,7,0"
+                                                     VerticalAlignment="Center"/>
+                                            <TextBlock x:Name="InterceptBadgeText"
+                                                       Text="Checking..."
+                                                       FontSize="11.5"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="#F5C469"
+                                                       VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                    </Border>
+                                </Grid>
+
+                                <TextBlock x:Name="InterceptStatusText"
+                                           Text="Loading Zero-Trace Browser Intercept state..."
+                                           FontSize="12.5"
+                                           Foreground="{StaticResource MutedBrush}"
+                                           TextWrapping="Wrap"
+                                           Margin="0,0,0,4"/>
+                                <TextBlock Text="Restart Brave once after trusting the CA if it is already open. Localhost, LAN, banking, and excluded sites are routed DIRECT and never intercepted."
+                                           FontSize="11.5"
+                                           Foreground="#7C93A8"
+                                           TextWrapping="Wrap"/>
+
+                                <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                                    <Button x:Name="InterceptInstallButton"
+                                            Style="{StaticResource NeonCtaButton}"
+                                            Click="InstallInterceptCA_Click">
+                                        <TextBlock Text="Install CA &amp; Enable"
+                                                   Foreground="#04131B"
+                                                   FontWeight="Bold"/>
+                                    </Button>
+                                    <Button x:Name="InterceptToggleButton"
+                                            Content="Pause"
+                                            Style="{StaticResource SecondaryActionButton}"
+                                            Click="InterceptToggle_Click"
+                                            Visibility="Collapsed"
+                                            Margin="8,0,0,0"/>
+                                    <Button x:Name="InterceptUninstallButton"
+                                            Content="Uninstall CA"
+                                            Style="{StaticResource SecondaryActionButton}"
+                                            Click="UninstallInterceptCA_Click"
+                                            Margin="8,0,0,0"/>
+                                </StackPanel>
+
+                                <TextBlock x:Name="InterceptErrorText"
+                                           Foreground="{StaticResource DangerBrush}"
+                                           FontSize="12"
+                                           Visibility="Collapsed"
+                                           TextWrapping="Wrap"
+                                           Margin="0,10,0,0"/>
+
+                                <Border Height="1"
+                                        Background="{StaticResource CardBorderBrush}"
+                                        Opacity="0.7"
+                                        Margin="0,14,0,12"/>
+
+                                <TextBlock Text="Bypass Domains"
+                                           FontSize="13"
+                                           FontWeight="SemiBold"/>
+                                <TextBlock Text="One domain per line (for example chase.com). Subdomains are included. Kept in sync with the browser extension's excluded sites."
+                                           FontSize="11.5"
+                                           Foreground="{StaticResource MutedBrush}"
+                                           TextWrapping="Wrap"
+                                           Margin="0,3,0,6"/>
+                                <TextBox x:Name="InterceptBypassTextBox"
+                                         AcceptsReturn="True"
+                                         TextWrapping="Wrap"
+                                         VerticalScrollBarVisibility="Auto"
+                                         MinHeight="72"
+                                         MaxHeight="150"
+                                         Padding="8,6"
+                                         TextChanged="InterceptBypassTextBox_TextChanged"/>
+                                <Grid Margin="0,8,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Changes apply immediately to new browser connections."
+                                               FontSize="11.5"
+                                               Foreground="#7C93A8"
+                                               VerticalAlignment="Center"
+                                               Margin="0,0,10,0"/>
+                                    <Button x:Name="SaveInterceptBypassButton"
+                                            Grid.Column="1"
+                                            Content="Save Bypass Domains"
+                                            Style="{StaticResource SecondaryActionButton}"
+                                            Click="SaveInterceptBypass_Click"/>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+
                         <!-- Windows Sign-In Card -->
                         <Border Background="{StaticResource CardRowBrush}"
                                 BorderBrush="{StaticResource CardBorderBrush}"
@@ -1376,5 +1511,13 @@
                 <TextBlock x:Name="DiskSpaceText" Text="Free disk: —" FontSize="11.5" Foreground="#889EB2" Typography.NumeralAlignment="Tabular"/>
             </StatusBarItem>
         </StatusBar>
+
+        <!-- Crisp, non-animated scrim shown synchronously with modal message dialogs -->
+        <Border x:Name="DialogScrim"
+                Grid.RowSpan="3"
+                Background="#78060B12"
+                Visibility="Collapsed"
+                IsHitTestVisible="False"
+                Panel.ZIndex="100"/>
     </Grid>
 </Window>

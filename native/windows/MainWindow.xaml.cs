@@ -44,6 +44,14 @@ public partial class MainWindow : Window
     private bool _refreshing;
     private bool _changingRouter;
     private bool _changingProxyControls;
+    private bool _changingInterceptControls;
+    private bool _updatingInterceptBypass;
+    private bool _interceptBypassDirty;
+    private bool _interceptActionRunning;
+    private bool _interceptActive;
+    private bool _interceptSupported;
+    private bool _interceptPresent;
+    private bool _interceptTrusted;
     private bool _exiting;
     private bool _loaded;
     private DateTime _errorExpiresAt = DateTime.MinValue;
@@ -113,6 +121,7 @@ public partial class MainWindow : Window
         ApplyWindowIcon();
         SetActiveNavigationButton(AllDownloadsNavButton);
         UpdateInspectorVisibility();
+        UpdateActionStates();
         await LoadRememberedDuplicateChoiceAsync();
         await LoadDownloadLocationAsync();
         await RefreshAsync();
@@ -310,9 +319,9 @@ public partial class MainWindow : Window
         Hide();
     }
 
-    private async Task RefreshAsync()
+    private async Task RefreshAsync(bool force = false)
     {
-        if (_refreshing) return;
+        if (_refreshing && !force) return;
         _refreshing = true;
         try
         {
@@ -323,16 +332,17 @@ public partial class MainWindow : Window
             var browserTask = _api.GetAsync<BrowserIntegration>("api/browser-integration");
             var localProxyTask = _api.GetAsync<LocalProxyStatus>("api/local-proxy");
             var systemProxyTask = _api.GetAsync<SystemProxyStatus>("api/system-proxy");
+            var interceptTask = _api.GetAsync<InterceptStatus>("api/intercept/status");
             var desktopStatusTask = _api.GetAsync<DesktopStatus>("api/desktop/status");
 
             await Task.WhenAll(routerTask, trafficTask, downloadsTask, torrentsTask, browserTask,
-                localProxyTask, systemProxyTask, desktopStatusTask);
+                localProxyTask, systemProxyTask, interceptTask, desktopStatusTask);
 
             var router = await routerTask;
             var traffic = await trafficTask;
             var downloads = await downloadsTask;
             var torrents = await torrentsTask;
-            var selectedIdentity = (TransferGrid.SelectedItem as TransferViewModel)?.Identity;
+            var selectedIdentities = SelectedTransferIdentities();
             _restoringSelection = true;
             try
             {
@@ -385,20 +395,21 @@ public partial class MainWindow : Window
                     : systemProxy.Enabled ? $"Enabled at {systemProxy.Address}" : "Off · changes Windows per-user proxy settings."
                 : "Windows user proxy settings are available on Windows only.";
 
+            UpdateInterceptUi(await interceptTask);
+
             if (_errorExpiresAt <= DateTime.UtcNow)
                 ErrorText.Visibility = Visibility.Collapsed;
             _restoringSelection = true;
             try
             {
-                RestoreSelection(selectedIdentity);
+                RestoreSelection(selectedIdentities);
             }
             finally
             {
                 _restoringSelection = false;
             }
-            UpdateInspectorVisibility();
-            if (InspectorPanel.Visibility == Visibility.Visible)
-                RenderInspector();
+            UpdateActionStates();
+            RefreshInspectorState();
             await CheckPendingBrowserDuplicateNoticeAsync();
             await CheckPendingBrowserDuplicatePromptAsync();
         }
@@ -406,6 +417,7 @@ public partial class MainWindow : Window
         {
             _changingRouter = false;
             _changingProxyControls = false;
+            _changingInterceptControls = false;
             ServiceStatusDot.Fill = (Brush)FindResource("DangerBrush");
             ServiceStatusDot.ToolTip = exception.Message;
             ActiveCountText.Text = "Service offline";
@@ -565,12 +577,25 @@ public partial class MainWindow : Window
 
     private void UpdateVisibleTransfers()
     {
-        var previousSelection = _restoringSelection ? null : (TransferGrid.SelectedItem as TransferViewModel)?.Identity;
-        VisibleTransfers.Clear();
-        foreach (var item in _transferItems.Values
-                     .Where(item => item.Matches(_activeFilter) && item.MatchesQuery(_searchQuery))
-                     .OrderByDescending(item => item.AddedAt))
-            VisibleTransfers.Add(item);
+        var previousSelection = _restoringSelection ? null : SelectedTransferIdentities();
+        var gridHadFocus = !_restoringSelection && TransferGrid.IsKeyboardFocusWithin;
+        var desired = _transferItems.Values
+            .Where(item => item.Matches(_activeFilter) && item.MatchesQuery(_searchQuery))
+            .OrderByDescending(item => item.AddedAt)
+            .ToList();
+        var desiredSet = desired.ToHashSet();
+
+        // Update in place: VisibleTransfers.Clear() wipes SelectedItems and focus every 2s refresh tick.
+        for (var i = VisibleTransfers.Count - 1; i >= 0; i--)
+        {
+            if (!desiredSet.Contains(VisibleTransfers[i]))
+                VisibleTransfers.RemoveAt(i);
+        }
+        foreach (var item in desired)
+        {
+            if (!VisibleTransfers.Contains(item))
+                VisibleTransfers.Add(item);
+        }
 
         var hasTransfers = VisibleTransfers.Count > 0;
         EmptyTransfersCard.Visibility = hasTransfers ? Visibility.Collapsed : Visibility.Visible;
@@ -583,9 +608,13 @@ public partial class MainWindow : Window
                 : "Add a download URL, drop a torrent or magnet link, or start a browser download with the Splixo catcher.";
         }
 
-        if (!_restoringSelection && previousSelection is not null)
+        if (!_restoringSelection && previousSelection is { Count: > 0 })
             RestoreSelection(previousSelection);
-        UpdateInspectorVisibility();
+        if (gridHadFocus && !TransferGrid.IsKeyboardFocusWithin && VisibleTransfers.Count > 0)
+            TransferGrid.Focus();
+        UpdateActionStates();
+        if (!_restoringSelection)
+            RefreshInspectorState();
     }
 
     private void UpdateNavigationCounts()
@@ -666,12 +695,71 @@ public partial class MainWindow : Window
             : Color.FromRgb(143, 167, 189));
     }
 
-    private void RestoreSelection(string? identity)
+    private HashSet<string> SelectedTransferIdentities() =>
+        TransferGrid.SelectedItems.OfType<TransferViewModel>()
+            .Select(item => item.Identity)
+            .ToHashSet(StringComparer.Ordinal);
+
+    private IReadOnlyList<TransferViewModel> SelectedTransfers() =>
+        TransferGrid.SelectedItems.OfType<TransferViewModel>().ToList();
+
+    private static bool CanResumeTransfer(TransferViewModel transfer) =>
+        !transfer.IsCompleted &&
+        !transfer.IsActiveTransfer &&
+        transfer.DisplayState is "Paused" or "Stopped" or "Failed" or "Queued";
+
+    private void RestoreSelection(IReadOnlyCollection<string>? identities)
     {
-        if (identity is null) return;
-        TransferGrid.SelectedItem = VisibleTransfers.FirstOrDefault(item => item.Identity == identity);
-        if (TransferGrid.SelectedItem is not null)
+        if (identities is null || identities.Count == 0) return;
+        var visible = VisibleTransfers.ToDictionary(item => item.Identity, StringComparer.Ordinal);
+        var restored = false;
+        foreach (var identity in identities)
+        {
+            if (visible.TryGetValue(identity, out var item) && !TransferGrid.SelectedItems.Contains(item))
+            {
+                TransferGrid.SelectedItems.Add(item);
+                restored = true;
+            }
+        }
+        if (restored && TransferGrid.SelectedItem is not null)
             TransferGrid.ScrollIntoView(TransferGrid.SelectedItem);
+        UpdateActionStates();
+    }
+
+    private void UpdateActionStates()
+    {
+        var selected = SelectedTransfers();
+        var hasSelection = selected.Count > 0;
+        var singleSelection = selected.Count == 1;
+        var canResume = selected.Any(CanResumeTransfer);
+        var canPause = selected.Any(item => item.IsActiveTransfer);
+        var canOpenFile = singleSelection && selected[0].IsCompleted;
+
+        ResumeButton.IsEnabled = canResume;
+        PauseButton.IsEnabled = canPause;
+        StopButton.IsEnabled = canPause;
+        RemoveButton.IsEnabled = hasSelection;
+
+        MoveToMenuItem.IsEnabled = hasSelection;
+        TransferMoveToMenuItem.IsEnabled = hasSelection;
+        OverflowResumeMenuItem.IsEnabled = canResume;
+        OverflowPauseMenuItem.IsEnabled = canPause;
+        OverflowStopMenuItem.IsEnabled = canPause;
+        OverflowRemoveMenuItem.IsEnabled = hasSelection;
+        OverflowOpenFileMenuItem.IsEnabled = canOpenFile;
+        OverflowOpenFolderMenuItem.IsEnabled = singleSelection;
+        OverflowUpdateUrlMenuItem.IsEnabled = singleSelection && !selected[0].IsTorrent;
+        OverflowShowProgressMenuItem.IsEnabled = singleSelection && !selected[0].IsTorrent;
+
+        GridResumeMenuItem.IsEnabled = canResume;
+        GridPauseMenuItem.IsEnabled = canPause;
+        GridStopMenuItem.IsEnabled = canPause;
+        GridRemoveMenuItem.IsEnabled = hasSelection;
+        GridOpenFileMenuItem.IsEnabled = canOpenFile;
+        GridOpenFolderMenuItem.IsEnabled = singleSelection;
+        GridCopyUrlMenuItem.IsEnabled = selected.Any(item => !string.IsNullOrWhiteSpace(item.Source));
+        GridUpdateUrlMenuItem.IsEnabled = singleSelection && !selected[0].IsTorrent;
+        GridShowProgressMenuItem.IsEnabled = singleSelection && !selected[0].IsTorrent;
     }
 
     private static string FormatRate(long bytesPerSecond) =>
@@ -745,75 +833,290 @@ public partial class MainWindow : Window
         }
     }
 
+    private void UpdateInterceptUi(InterceptStatus status)
+    {
+        var active = status.Supported && status.Enabled && status.Running && status.CATrusted && status.Port > 0;
+        _interceptActive = active;
+        _interceptSupported = status.Supported;
+        _interceptPresent = status.CAInstalled;
+        _interceptTrusted = status.CATrusted;
+        _changingInterceptControls = true;
+        try
+        {
+            if (active)
+            {
+                InterceptBadge.Background = (Brush)FindResource("StatusPillGreenBgBrush");
+                InterceptBadge.BorderBrush = (Brush)FindResource("StatusPillGreenBorderBrush");
+                InterceptBadgeDot.Fill = (Brush)FindResource("SuccessBrush");
+                InterceptBadgeText.Foreground = new SolidColorBrush(Color.FromRgb(156, 232, 192));
+                InterceptBadgeText.Text = "CA Trusted & Proxy Active";
+                InterceptStatusText.Text = $"Intercepting Brave HTTP/HTTPS through {status.ProxyAddress}. Downloads are answered with HTTP 204 and handed straight to Splixo.";
+            }
+            else if (status.CAInstalled && status.CATrusted)
+            {
+                InterceptBadge.Background = (Brush)FindResource("StatusPillAmberBgBrush");
+                InterceptBadge.BorderBrush = (Brush)FindResource("StatusPillAmberBorderBrush");
+                InterceptBadgeDot.Fill = new SolidColorBrush(Color.FromRgb(245, 196, 105));
+                InterceptBadgeText.Foreground = new SolidColorBrush(Color.FromRgb(245, 196, 105));
+                InterceptBadgeText.Text = "Paused";
+                InterceptStatusText.Text = "Splixo Root CA is trusted, but the local intercept proxy is paused. Resume to route new Brave connections through it.";
+            }
+            else if (status.CAInstalled)
+            {
+                InterceptBadge.Background = (Brush)FindResource("StatusPillAmberBgBrush");
+                InterceptBadge.BorderBrush = (Brush)FindResource("StatusPillAmberBorderBrush");
+                InterceptBadgeDot.Fill = new SolidColorBrush(Color.FromRgb(245, 196, 105));
+                InterceptBadgeText.Foreground = new SolidColorBrush(Color.FromRgb(245, 196, 105));
+                InterceptBadgeText.Text = "CA Not Trusted";
+                InterceptStatusText.Text = status.Supported
+                    ? "Local CA is present but not trusted in the current Windows user's Root store. Choose Install CA & Enable and accept the Windows certificate prompt."
+                    : "Zero-Trace Browser Intercept is supported on Windows only.";
+            }
+            else
+            {
+                InterceptBadge.Background = new SolidColorBrush(Color.FromRgb(43, 23, 26));
+                InterceptBadge.BorderBrush = new SolidColorBrush(Color.FromRgb(96, 43, 48));
+                InterceptBadgeDot.Fill = (Brush)FindResource("DangerBrush");
+                InterceptBadgeText.Foreground = (Brush)FindResource("DangerBrush");
+                InterceptBadgeText.Text = "CA Not Installed";
+                InterceptStatusText.Text = status.Supported
+                    ? "Zero-Trace interception is off. Install the per-user Splixo Root CA to route Brave downloads directly into Splixo."
+                    : "Zero-Trace Browser Intercept is supported on Windows only.";
+            }
+
+            InterceptToggleButton.Visibility = status.CAInstalled && status.CATrusted
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+            InterceptToggleButton.Content = active ? "Pause" : "Resume";
+            InterceptErrorText.Text = status.LastError ?? "";
+            InterceptErrorText.Visibility = string.IsNullOrWhiteSpace(status.LastError)
+                ? Visibility.Collapsed
+                : Visibility.Visible;
+
+            if (!_interceptBypassDirty && !InterceptBypassTextBox.IsKeyboardFocused)
+            {
+                _updatingInterceptBypass = true;
+                try
+                {
+                    InterceptBypassTextBox.Text = string.Join(
+                        Environment.NewLine,
+                        status.BypassDomains ?? new List<string>());
+                }
+                finally
+                {
+                    _updatingInterceptBypass = false;
+                }
+            }
+
+            ApplyInterceptButtonStates();
+        }
+        finally
+        {
+            _changingInterceptControls = false;
+        }
+    }
+
+    private void ApplyInterceptButtonStates()
+    {
+        InterceptInstallButton.IsEnabled = !_interceptActionRunning && _interceptSupported && !_interceptActive;
+        InterceptToggleButton.IsEnabled = !_interceptActionRunning && _interceptSupported && _interceptPresent && _interceptTrusted;
+        InterceptUninstallButton.IsEnabled = !_interceptActionRunning && _interceptSupported && (_interceptPresent || _interceptTrusted);
+        SaveInterceptBypassButton.IsEnabled = !_interceptActionRunning && _interceptSupported;
+    }
+
+    private void InterceptBypassTextBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_updatingInterceptBypass || _changingInterceptControls) return;
+        _interceptBypassDirty = true;
+    }
+
+    private async void InstallInterceptCA_Click(object sender, RoutedEventArgs e)
+    {
+        if (_interceptActionRunning) return;
+        _interceptActionRunning = true;
+        ApplyInterceptButtonStates();
+        try
+        {
+            // certutil shows the native Windows Yes/No trust prompt, so use the
+            // long-timeout API client.
+            var status = await _api.PostLongAsync<InterceptStatus>("api/intercept/install-ca", new { });
+            UpdateInterceptUi(status);
+            await RefreshAsync();
+        }
+        catch (Exception exception) when (IsServiceException(exception))
+        {
+            ShowError(exception.Message);
+        }
+        finally
+        {
+            _interceptActionRunning = false;
+            ApplyInterceptButtonStates();
+        }
+    }
+
+    private async void UninstallInterceptCA_Click(object sender, RoutedEventArgs e)
+    {
+        if (_interceptActionRunning) return;
+        _interceptActionRunning = true;
+        ApplyInterceptButtonStates();
+        try
+        {
+            var status = await _api.PostLongAsync<InterceptStatus>("api/intercept/uninstall-ca", new { });
+            UpdateInterceptUi(status);
+            await RefreshAsync();
+        }
+        catch (Exception exception) when (IsServiceException(exception))
+        {
+            ShowError(exception.Message);
+        }
+        finally
+        {
+            _interceptActionRunning = false;
+            ApplyInterceptButtonStates();
+        }
+    }
+
+    private async void InterceptToggle_Click(object sender, RoutedEventArgs e)
+    {
+        if (_interceptActionRunning) return;
+        _interceptActionRunning = true;
+        ApplyInterceptButtonStates();
+        try
+        {
+            var enable = !_interceptActive;
+            var status = await _api.PostLongAsync<InterceptStatus>("api/intercept/status", new { enabled = enable });
+            UpdateInterceptUi(status);
+            await RefreshAsync();
+        }
+        catch (Exception exception) when (IsServiceException(exception))
+        {
+            ShowError(exception.Message);
+        }
+        finally
+        {
+            _interceptActionRunning = false;
+            ApplyInterceptButtonStates();
+        }
+    }
+
+    private async void SaveInterceptBypass_Click(object sender, RoutedEventArgs e)
+    {
+        if (_interceptActionRunning) return;
+        _interceptActionRunning = true;
+        ApplyInterceptButtonStates();
+        try
+        {
+            var domains = InterceptBypassTextBox.Text
+                .Split([',', ';', '\r', '\n', '\t', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(domain => domain.ToLowerInvariant())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            var status = await _api.PostAsync<InterceptStatus>("api/intercept/bypass", new { bypassDomains = domains });
+            _interceptBypassDirty = false;
+            UpdateInterceptUi(status);
+        }
+        catch (Exception exception) when (IsServiceException(exception))
+        {
+            ShowError(exception.Message);
+        }
+        finally
+        {
+            _interceptActionRunning = false;
+            ApplyInterceptButtonStates();
+        }
+    }
+
     private int[] SelectedAdapterIndices() =>
         Adapters.Where(adapter => adapter.IsSelected).Select(adapter => adapter.InterfaceIndex).ToArray();
 
-    private async void AddUrl_Click(object sender, RoutedEventArgs e)
+    private async void AddUrl_Click(object sender, RoutedEventArgs e) => await OpenAddUrlDialogAsync();
+
+    private async Task OpenAddUrlDialogAsync(string? initialSource = null)
     {
-        var indices = SelectedAdapterIndices();
-        if (indices.Length == 0)
-        {
-            ShowError("Select at least one active network adapter first.");
-            return;
-        }
-
-        var defaultDir = "";
         try
         {
-            var location = await _api.GetAsync<JsonElement>("api/download-location");
-            if (location.TryGetProperty("directory", out var dirElement))
-                defaultDir = dirElement.GetString() ?? "";
-        }
-        catch
-        {
-            // Fall back to user Downloads directory inside DownloadFileInfoWindow.
-        }
-
-        var initialUrl = "";
-        try
-        {
-            if (System.Windows.Clipboard.ContainsText())
+            var indices = SelectedAdapterIndices();
+            if (indices.Length == 0)
             {
-                var clip = System.Windows.Clipboard.GetText().Trim();
-                if (clip.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
-                    clip.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
-                    clip.StartsWith("magnet:", StringComparison.OrdinalIgnoreCase))
-                    initialUrl = clip;
+                ShowError("Select at least one active network adapter first.");
+                return;
             }
+
+            var defaultDir = "";
+            try
+            {
+                var location = await _api.GetAsync<JsonElement>("api/download-location");
+                if (location.TryGetProperty("directory", out var dirElement))
+                    defaultDir = dirElement.GetString() ?? "";
+            }
+            catch
+            {
+                // Fall back to user Downloads directory inside DownloadFileInfoWindow.
+            }
+
+            var initialUrl = initialSource ?? "";
+            if (string.IsNullOrWhiteSpace(initialUrl))
+            {
+                try
+                {
+                    if (System.Windows.Clipboard.ContainsText())
+                    {
+                        var clip = System.Windows.Clipboard.GetText().Trim();
+                        if (clip.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                            clip.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+                            clip.StartsWith("magnet:", StringComparison.OrdinalIgnoreCase))
+                            initialUrl = clip;
+                    }
+                }
+                catch
+                {
+                    // Clipboard may be locked by another application.
+                }
+            }
+
+            var dialog = new DownloadFileInfoWindow(_api, indices, _preferences, defaultDir, initialUrl) { Owner = this };
+            dialog.Closed += (_, _) => UpdateActionStates();
+            if (dialog.ShowDialog() != true || dialog.Result is not { } info)
+                return;
+
+            if (info.RememberCategoryFolder && !string.IsNullOrWhiteSpace(info.OutputDirectory))
+            {
+                _preferences.CategoryFolders[info.Category] = info.OutputDirectory;
+                WindowsPreferences.Save(_preferences);
+            }
+
+            await AddSourceAsync(
+                info.Source,
+                forceTorrent: false,
+                filename: info.Filename,
+                outputDirectory: info.OutputDirectory,
+                downloadLater: info.DownloadLater);
         }
-        catch
+        finally
         {
-            // Clipboard may be locked by another application.
+            UpdateActionStates();
         }
-
-        var dialog = new DownloadFileInfoWindow(_api, indices, _preferences, defaultDir, initialUrl) { Owner = this };
-        if (dialog.ShowDialog() != true || dialog.Result is not { } info)
-            return;
-
-        if (info.RememberCategoryFolder && !string.IsNullOrWhiteSpace(info.OutputDirectory))
-        {
-            _preferences.CategoryFolders[info.Category] = info.OutputDirectory;
-            WindowsPreferences.Save(_preferences);
-        }
-
-        await AddSourceAsync(
-            info.Source,
-            forceTorrent: false,
-            filename: info.Filename,
-            outputDirectory: info.OutputDirectory,
-            downloadLater: info.DownloadLater);
     }
 
-    private async void AddTorrent_Click(object sender, RoutedEventArgs e)
+    private async void AddTorrent_Click(object sender, RoutedEventArgs e) => await OpenAddTorrentDialogAsync();
+
+    private async Task OpenAddTorrentDialogAsync(string? initialSource = null)
     {
-        var source = PromptForSource("Add Torrent", "Enter a magnet link or URL to a .torrent file:");
-        if (string.IsNullOrWhiteSpace(source)) return;
-        if (!IsTorrentSource(source.Trim()))
+        try
         {
-            ShowError("Use a magnet link or an HTTP(S) URL ending in .torrent.");
-            return;
+            var source = PromptForSource("Add Torrent", "Enter a magnet link or URL to a .torrent file:", initialSource ?? "");
+            if (string.IsNullOrWhiteSpace(source)) return;
+            if (!IsTorrentSource(source.Trim()))
+            {
+                ShowError("Use a magnet link or an HTTP(S) URL ending in .torrent.");
+                return;
+            }
+            await AddSourceAsync(source.Trim(), forceTorrent: true);
         }
-        await AddSourceAsync(source.Trim(), forceTorrent: true);
+        finally
+        {
+            UpdateActionStates();
+        }
     }
 
     private string? PromptForSource(string title, string prompt, string initialValue = "")
@@ -848,6 +1151,7 @@ public partial class MainWindow : Window
         root.Children.Add(textBox);
         root.Children.Add(buttons);
         dialog.Content = root;
+        dialog.Closed += (_, _) => UpdateActionStates();
         dialog.Loaded += (_, _) =>
         {
             textBox.Focus();
@@ -980,7 +1284,7 @@ public partial class MainWindow : Window
                 var matchIsTorrent = string.Equals(match.Kind, "torrent", StringComparison.OrdinalIgnoreCase);
                 if (match.State == "completed")
                 {
-                    var openComplete = SplixoMessageWindow.Show(this,
+                    var openComplete = ShowModalMessage(
                         $"\"{match.Name}\" is already downloaded.\n\nLocation: {match.Location}\n\nOpen the containing folder now?",
                         "Download complete", MessageWindowButtonSet.YesNo, MessageWindowIcon.Information);
                     if (openComplete == MessageBoxResult.Yes)
@@ -1033,15 +1337,30 @@ public partial class MainWindow : Window
 
     private async void Resume_Click(object sender, RoutedEventArgs e)
     {
-        if (TransferGrid.SelectedItem is not TransferViewModel transfer) return;
+        var selected = SelectedTransfers().Where(CanResumeTransfer).ToList();
+        if (selected.Count == 0) return;
         await RunActionAsync(async () =>
         {
+            var errors = new List<string>();
             var indices = SelectedAdapterIndices();
-            if (transfer.IsTorrent)
-                await _api.PostAsync<TorrentSnapshot>("api/torrents/resume", new { id = transfer.Id, interfaceIndices = indices });
-            else
-                await _api.PostAsync<DownloadSnapshot>("api/downloads/resume", new { id = transfer.Id, interfaceIndices = indices });
+            foreach (var transfer in selected)
+            {
+                try
+                {
+                    if (transfer.IsTorrent)
+                        await _api.PostAsync<TorrentSnapshot>("api/torrents/resume", new { id = transfer.Id, interfaceIndices = indices });
+                    else
+                        await _api.PostAsync<DownloadSnapshot>("api/downloads/resume", new { id = transfer.Id, interfaceIndices = indices });
+                }
+                catch (Exception exception) when (IsServiceException(exception))
+                {
+                    errors.Add($"{transfer.Name}: {exception.Message}");
+                }
+            }
+            if (errors.Count > 0)
+                throw new InvalidOperationException(errors[0] + (errors.Count > 1 ? $" (+{errors.Count - 1} more)" : ""));
         });
+        UpdateActionStates();
     }
 
     private async void Pause_Click(object sender, RoutedEventArgs e) => await CancelSelectedAsync();
@@ -1049,43 +1368,107 @@ public partial class MainWindow : Window
 
     private async Task CancelSelectedAsync()
     {
-        if (TransferGrid.SelectedItem is not TransferViewModel transfer) return;
-        NoteManualCancel(transfer.Id);
-        await RunActionAsync(() => transfer.IsTorrent
-            ? _api.PostAsync("api/torrents/cancel", new { id = transfer.Id })
-            : _api.PostAsync("api/downloads/cancel", new { id = transfer.Id }));
+        var selected = SelectedTransfers().Where(item => item.IsActiveTransfer).ToList();
+        if (selected.Count == 0) return;
+        var errors = new List<string>();
+        foreach (var transfer in selected)
+        {
+            try
+            {
+                NoteManualCancel(transfer.Id);
+                await _api.PostAsync(transfer.IsTorrent
+                    ? "api/torrents/cancel"
+                    : "api/downloads/cancel", new { id = transfer.Id });
+            }
+            catch (Exception exception) when (IsServiceException(exception))
+            {
+                errors.Add($"{transfer.Name}: {exception.Message}");
+            }
+        }
+        if (errors.Count > 0)
+            ShowError(errors[0] + (errors.Count > 1 ? $" (+{errors.Count - 1} more)" : ""));
+        else
+            ClearError();
+        await RefreshAsync();
+        UpdateActionStates();
     }
 
-    private async void Remove_Click(object sender, RoutedEventArgs e)
-    {
-        if (TransferGrid.SelectedItem is not TransferViewModel transfer) return;
-        var choice = SplixoMessageWindow.Show(this,
-            "Remove this transfer from Splixo?\n\nYes: remove and delete downloaded files\nNo: remove the transfer but keep downloaded files",
-            "Remove transfer", MessageWindowButtonSet.YesNoCancel, MessageWindowIcon.Warning);
-        if (choice == MessageBoxResult.Cancel) return;
+    private async void Remove_Click(object sender, RoutedEventArgs e) => await RemoveSelectedAsync(deleteFilesForced: false);
 
+    private async Task RemoveSelectedAsync(bool deleteFilesForced)
+    {
+        var selected = SelectedTransfers();
+        if (selected.Count == 0) return;
+
+        MessageBoxResult choice;
+        if (deleteFilesForced)
+        {
+            choice = ShowModalMessage(
+                $"Permanently delete the downloaded files for {selected.Count} selected transfer(s) and remove them from Splixo?",
+                "Delete transfers and files", MessageWindowButtonSet.YesNo, MessageWindowIcon.Warning,
+                new MessageWindowButtonLabels("Delete Files", "Cancel"), destructivePrimary: true);
+            if (choice != MessageBoxResult.Yes) return;
+        }
+        else
+        {
+            choice = ShowModalMessage(
+                selected.Count == 1
+                    ? "Remove this transfer from Splixo?\n\nDelete Files: remove the transfer and delete downloaded files\nKeep Files: remove the transfer but keep downloaded files"
+                    : $"Remove {selected.Count} selected transfers from Splixo?\n\nDelete Files: remove the transfers and delete downloaded files\nKeep Files: remove the transfers but keep downloaded files",
+                "Remove transfer", MessageWindowButtonSet.YesNoCancel, MessageWindowIcon.Warning,
+                new MessageWindowButtonLabels("Delete Files", "Keep Files", "Cancel"), destructivePrimary: true);
+            if (choice is MessageBoxResult.Cancel or MessageBoxResult.None) return;
+        }
+
+        var deleteFiles = deleteFilesForced || choice == MessageBoxResult.Yes;
+        var errors = new List<string>();
         try
         {
-            if (transfer.DisplayState is "Downloading" or "Connecting" or "Verifying" or "Seeding")
+            var active = selected.Where(item => item.IsActiveTransfer).ToList();
+            foreach (var transfer in active)
             {
-                await CancelSelectedAsync();
+                try
+                {
+                    NoteManualCancel(transfer.Id);
+                    await _api.PostAsync(transfer.IsTorrent ? "api/torrents/cancel" : "api/downloads/cancel", new { id = transfer.Id });
+                }
+                catch (Exception exception) when (IsServiceException(exception))
+                {
+                    errors.Add($"{transfer.Name}: {exception.Message}");
+                }
+            }
+            if (active.Count > 0)
+            {
                 for (var attempt = 0; attempt < 8; attempt++)
                 {
                     await Task.Delay(350);
                     await RefreshAsync();
-                    if (!_transferItems.TryGetValue(transfer.Identity, out var current) ||
-                        current.DisplayState is "Paused" or "Failed" or "Stopped")
+                    if (!active.Any(item => _transferItems.TryGetValue(item.Identity, out var current) && current.IsActiveTransfer))
                         break;
                 }
             }
-            var path = transfer.IsTorrent ? "api/torrents/discard" : "api/downloads/discard";
-            await _api.PostAsync(path, new { id = transfer.Id, deleteFiles = choice == MessageBoxResult.Yes });
-            await RefreshAsync();
+            foreach (var transfer in selected)
+            {
+                try
+                {
+                    await _api.PostAsync(transfer.IsTorrent ? "api/torrents/discard" : "api/downloads/discard",
+                        new { id = transfer.Id, deleteFiles });
+                }
+                catch (Exception exception) when (IsServiceException(exception))
+                {
+                    errors.Add($"{transfer.Name}: {exception.Message}");
+                }
+            }
         }
-        catch (Exception exception) when (IsServiceException(exception))
+        finally
         {
-            ShowError(exception.Message);
+            await RefreshAsync();
+            UpdateActionStates();
         }
+        if (errors.Count > 0)
+            ShowError(errors[0] + (errors.Count > 1 ? $" (+{errors.Count - 1} more)" : ""));
+        else
+            ClearError();
     }
 
     private async Task RunActionAsync(Func<Task> action)
@@ -1114,6 +1497,28 @@ public partial class MainWindow : Window
         ErrorText.ToolTip = message;
         ErrorText.Visibility = Visibility.Visible;
         _errorExpiresAt = DateTime.UtcNow.AddSeconds(12);
+    }
+
+    private void SetDialogScrimVisible(bool visible) =>
+        DialogScrim.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+
+    private MessageBoxResult ShowModalMessage(string message, string title,
+        MessageWindowButtonSet buttons = MessageWindowButtonSet.Ok,
+        MessageWindowIcon icon = MessageWindowIcon.None,
+        MessageWindowButtonLabels? labels = null,
+        bool destructivePrimary = false)
+    {
+        // Scrim and dialog close together via Closing, and are guaranteed hidden before any VisibleTransfers mutation.
+        SetDialogScrimVisible(true);
+        try
+        {
+            return SplixoMessageWindow.Show(this, message, title, buttons, icon, labels, destructivePrimary,
+                () => SetDialogScrimVisible(false));
+        }
+        finally
+        {
+            SetDialogScrimVisible(false);
+        }
     }
 
     private async Task LoadRememberedDuplicateChoiceAsync()
@@ -1227,18 +1632,19 @@ public partial class MainWindow : Window
 
     private void TransferGrid_MouseDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
     {
-        if (TransferGrid.SelectedItem is TransferViewModel transfer && !transfer.IsTorrent)
-            OpenProgressWindow(transfer.Id);
+        if (TransferGrid.SelectedItem is TransferViewModel transfer)
+            _ = OpenOrResumeTransferAsync(transfer);
     }
 
     private void ShowProgressWindow_Click(object sender, RoutedEventArgs e)
     {
-        if (TransferGrid.SelectedItem is not TransferViewModel transfer || transfer.IsTorrent)
+        var selected = SelectedTransfers();
+        if (selected.Count != 1 || selected[0].IsTorrent)
         {
             ShowError("Select an HTTP download to view its live progress window.");
             return;
         }
-        OpenProgressWindow(transfer.Id);
+        OpenProgressWindow(selected[0].Id);
     }
 
     private void OpenProgressWindow(string downloadId)
@@ -1304,11 +1710,13 @@ public partial class MainWindow : Window
 
     private async void RefreshUrl_Click(object sender, RoutedEventArgs e)
     {
-        if (TransferGrid.SelectedItem is not TransferViewModel transfer || transfer.IsTorrent)
+        var selected = SelectedTransfers();
+        if (selected.Count != 1 || selected[0].IsTorrent)
         {
             ShowError("Select a paused or failed HTTP download to update its URL.");
             return;
         }
+        var transfer = selected[0];
         var updatedUrl = PromptForSource("Update download URL", "Enter the refreshed download URL:", transfer.Source);
         if (string.IsNullOrWhiteSpace(updatedUrl)) return;
         var indices = SelectedAdapterIndices();
@@ -1327,71 +1735,492 @@ public partial class MainWindow : Window
 
     private async void OpenFile_Click(object sender, RoutedEventArgs e)
     {
-        if (TransferGrid.SelectedItem is not TransferViewModel transfer) return;
+        var selected = SelectedTransfers();
+        if (selected.Count != 1)
+        {
+            ShowError("Select a single transfer to open its file.");
+            return;
+        }
+        var transfer = selected[0];
         var path = transfer.IsTorrent ? "api/torrents/action" : "api/downloads/action";
         await RunActionAsync(() => _api.PostAsync(path, new { id = transfer.Id, action = "open" }));
+        UpdateActionStates();
     }
 
     private async void OpenFolder_Click(object sender, RoutedEventArgs e)
     {
-        if (TransferGrid.SelectedItem is not TransferViewModel transfer) return;
+        var selected = SelectedTransfers();
+        if (selected.Count != 1)
+        {
+            ShowError("Select a single transfer to open its containing folder.");
+            return;
+        }
+        var transfer = selected[0];
         var path = transfer.IsTorrent ? "api/torrents/action" : "api/downloads/action";
         await RunActionAsync(() => _api.PostAsync(path, new { id = transfer.Id, action = "open-folder" }));
+        UpdateActionStates();
     }
 
-    private void TransferGrid_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    private static bool IsTextInputElement(DependencyObject? element)
     {
-        if (e.Key == System.Windows.Input.Key.A && (System.Windows.Input.Keyboard.Modifiers & System.Windows.Input.ModifierKeys.Control) == System.Windows.Input.ModifierKeys.Control)
+        while (element is not null)
         {
-            TransferGrid.SelectAll();
+            if (element is TextBox or PasswordBox or System.Windows.Controls.RichTextBox or System.Windows.Controls.ComboBox { IsEditable: true })
+                return true;
+            element = VisualTreeHelper.GetParent(element);
+        }
+        return false;
+    }
+
+    private static T? FindAncestor<T>(DependencyObject? element) where T : DependencyObject
+    {
+        while (element is not null)
+        {
+            if (element is T match) return match;
+            element = VisualTreeHelper.GetParent(element);
+        }
+        return null;
+    }
+
+    private static bool IsFocusOnActionControl(DependencyObject? element) =>
+        FindAncestor<System.Windows.Controls.Primitives.ButtonBase>(element) is not null ||
+        FindAncestor<System.Windows.Controls.MenuItem>(element) is not null ||
+        FindAncestor<TabItem>(element) is not null ||
+        FindAncestor<Expander>(element) is not null ||
+        FindAncestor<Slider>(element) is not null ||
+        FindAncestor<DataGridColumnHeader>(element) is not null;
+
+    private static bool IsInElement(DependencyObject? element, DependencyObject container)
+    {
+        while (element is not null)
+        {
+            if (ReferenceEquals(element, container)) return true;
+            element = VisualTreeHelper.GetParent(element);
+        }
+        return false;
+    }
+
+    private bool CloseOpenPopups()
+    {
+        var closed = false;
+        if (AppOverflowMenu.IsOpen) { AppOverflowMenu.IsOpen = false; closed = true; }
+        if (TransferGrid.ContextMenu is { IsOpen: true } gridMenu) { gridMenu.IsOpen = false; closed = true; }
+        WalkPopups(this);
+        return closed;
+
+        void WalkPopups(DependencyObject node)
+        {
+            for (var i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++)
+            {
+                var child = VisualTreeHelper.GetChild(node, i);
+                if (child is System.Windows.Controls.Primitives.Popup { IsOpen: true } popup)
+                {
+                    popup.IsOpen = false;
+                    closed = true;
+                }
+                WalkPopups(child);
+            }
+        }
+    }
+
+    private void Window_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        var focused = System.Windows.Input.Keyboard.FocusedElement as DependencyObject;
+        if (IsTextInputElement(focused))
+        {
+            // Text-entry safety: let all editing keys pass through untouched.
+            if (e.Key == System.Windows.Input.Key.Escape)
+            {
+                if (CloseOpenPopups())
+                {
+                    e.Handled = true;
+                    return;
+                }
+                if (IsInElement(focused, TransferSearchBox) && !string.IsNullOrEmpty(TransferSearchBox.Text))
+                    TransferSearchBox.Clear();
+                if (TransferWorkspace.Visibility == Visibility.Visible)
+                    TransferGrid.Focus();
+                e.Handled = true;
+                return;
+            }
+            if (e.Key == System.Windows.Input.Key.Enter && IsInElement(focused, TransferSearchBox))
+            {
+                // Search is live; Enter applies it by moving focus back to the result grid (no-op when 0 rows match).
+                if (VisibleTransfers.Count == 0)
+                    TransferGrid.SelectedItems.Clear();
+                else if (TransferWorkspace.Visibility == Visibility.Visible)
+                {
+                    TransferGrid.Focus();
+                    if (TransferGrid.SelectedItem is null)
+                    {
+                        TransferGrid.SelectedIndex = 0;
+                        TransferGrid.ScrollIntoView(TransferGrid.SelectedItem);
+                    }
+                }
+                e.Handled = true;
+            }
+            return;
+        }
+
+        var ctrl = (System.Windows.Input.Keyboard.Modifiers & System.Windows.Input.ModifierKeys.Control) == System.Windows.Input.ModifierKeys.Control;
+        var alt = (System.Windows.Input.Keyboard.Modifiers & System.Windows.Input.ModifierKeys.Alt) == System.Windows.Input.ModifierKeys.Alt;
+        var shift = (System.Windows.Input.Keyboard.Modifiers & System.Windows.Input.ModifierKeys.Shift) == System.Windows.Input.ModifierKeys.Shift;
+        var noMods = !ctrl && !alt && !shift;
+
+        if (e.Key == System.Windows.Input.Key.Escape && !ctrl && !alt)
+        {
+            if (CloseOpenPopups())
+            {
+                e.Handled = true;
+                return;
+            }
+            if (!string.IsNullOrEmpty(TransferSearchBox.Text))
+            {
+                TransferSearchBox.Clear();
+                if (TransferWorkspace.Visibility == Visibility.Visible)
+                    TransferGrid.Focus();
+                e.Handled = true;
+                return;
+            }
+            if (TransferGrid.SelectedItems.Count > 0)
+            {
+                TransferGrid.SelectedItems.Clear();
+                UpdateActionStates();
+                e.Handled = true;
+            }
+            return;
+        }
+
+        if (ctrl && !alt)
+        {
+            switch (e.Key)
+            {
+                case System.Windows.Input.Key.A:
+                    if (VisibleTransfers.Count == 0) return;
+                    TransferGrid.SelectAll();
+                    TransferGrid.Focus();
+                    UpdateActionStates();
+                    e.Handled = true;
+                    return;
+                case System.Windows.Input.Key.C:
+                    if (SelectedTransfers().Count == 0) return;
+                    CopySelectedUrls();
+                    e.Handled = true;
+                    return;
+                case System.Windows.Input.Key.V:
+                    if (TryHandlePasteUrl()) e.Handled = true;
+                    return;
+                case System.Windows.Input.Key.F:
+                    TransferSearchBox.Focus();
+                    TransferSearchBox.SelectAll();
+                    e.Handled = true;
+                    return;
+                case System.Windows.Input.Key.N:
+                case System.Windows.Input.Key.U:
+                    _ = OpenAddUrlDialogAsync();
+                    e.Handled = true;
+                    return;
+                case System.Windows.Input.Key.O:
+                case System.Windows.Input.Key.T:
+                    _ = OpenAddTorrentDialogAsync();
+                    e.Handled = true;
+                    return;
+                case System.Windows.Input.Key.OemComma:
+                    ShowNetworkWorkspace();
+                    e.Handled = true;
+                    return;
+                case System.Windows.Input.Key.M:
+                    if (SelectedTransfers().Count == 0) return;
+                    MoveTo_Click(this, new RoutedEventArgs());
+                    e.Handled = true;
+                    return;
+            }
+            return;
+        }
+
+        if (alt && e.Key == System.Windows.Input.Key.Enter)
+        {
+            if (SelectedTransfers().Count == 0) return;
+            _inspectorCollapsedByUser = false;
+            _forceExpandWhenEmpty = false;
+            RefreshInspectorState();
+            InspectorTabs.Focus();
+            e.Handled = true;
+            return;
+        }
+
+        if (!ctrl && !alt && e.Key == System.Windows.Input.Key.F5)
+        {
+            _ = RefreshAsync(force: true);
+            e.Handled = true;
+            return;
+        }
+
+        if (!ctrl && !alt && ((shift && e.Key == System.Windows.Input.Key.F10) || e.Key == System.Windows.Input.Key.Apps))
+        {
+            if (!OpenRowContextMenu()) return;
+            e.Handled = true;
+            return;
+        }
+
+        if (!ctrl && !alt && e.Key == System.Windows.Input.Key.Delete)
+        {
+            if (SelectedTransfers().Count == 0) return;
+            _ = RemoveSelectedAsync(deleteFilesForced: shift);
+            e.Handled = true;
+            return;
+        }
+
+        var transfersVisible = TransferWorkspace.Visibility == Visibility.Visible;
+        if (noMods && transfersVisible && e.Key == System.Windows.Input.Key.Space &&
+            !IsFocusOnActionControl(focused))
+        {
+            var selected = SelectedTransfers();
+            if (selected.Count == 0) return;
+            _ = TogglePauseResumeAsync(selected);
+            e.Handled = true;
+            return;
+        }
+
+        if (noMods && transfersVisible && e.Key == System.Windows.Input.Key.Enter &&
+            !IsFocusOnActionControl(focused))
+        {
+            var selected = SelectedTransfers();
+            if (selected.Count != 1) return;
+            _ = OpenOrResumeTransferAsync(selected[0]);
             e.Handled = true;
         }
     }
 
-    private void MoveTo_Click(object sender, RoutedEventArgs e)
+    private void CopySelectedUrls()
     {
-        var selected = TransferGrid.SelectedItems.OfType<TransferViewModel>().ToList();
-        if (selected.Count == 0) return;
-        var defaultFolder = Directory.Exists(@"C:\ColdChain_AssetsRaw\models") ? @"C:\ColdChain_AssetsRaw\models" : @"D:\Downloads";
-        var dialog = new System.Windows.Forms.FolderBrowserDialog { SelectedPath = defaultFolder, Description = "Move selected transfers to..." };
-        if (dialog.ShowDialog() != System.Windows.Forms.DialogResult.OK || string.IsNullOrWhiteSpace(dialog.SelectedPath)) return;
-        var target = dialog.SelectedPath;
-        int moved = 0; int skipped = 0;
-        foreach (var t in selected)
+        var links = SelectedTransfers()
+            .Select(item => item.Source)
+            .Where(source => !string.IsNullOrWhiteSpace(source))
+            .ToArray();
+        if (links.Length == 0)
+        {
+            ShowError("Selected transfers have no URL or magnet link to copy.");
+            return;
+        }
+        try
+        {
+            System.Windows.Clipboard.SetText(string.Join(Environment.NewLine, links));
+        }
+        catch (Exception exception)
+        {
+            ShowError("Could not copy to clipboard: " + exception.Message);
+        }
+    }
+
+    private bool TryHandlePasteUrl()
+    {
+        string text;
+        try
+        {
+            text = System.Windows.Clipboard.ContainsText() ? System.Windows.Clipboard.GetText().Trim() : "";
+        }
+        catch (Exception exception)
+        {
+            ShowError("Could not read clipboard: " + exception.Message);
+            return true;
+        }
+        if (text.StartsWith("magnet:", StringComparison.OrdinalIgnoreCase))
+        {
+            _ = OpenAddTorrentDialogAsync(text);
+            return true;
+        }
+        if (text.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+            text.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            if (text.EndsWith(".torrent", StringComparison.OrdinalIgnoreCase))
+                _ = OpenAddTorrentDialogAsync(text);
+            else
+                _ = OpenAddUrlDialogAsync(text);
+            return true;
+        }
+        return false;
+    }
+
+    private async Task TogglePauseResumeAsync(IReadOnlyList<TransferViewModel> transfers)
+    {
+        var errors = new List<string>();
+        var indices = SelectedAdapterIndices();
+        foreach (var transfer in transfers)
         {
             try
             {
-                if (string.IsNullOrWhiteSpace(t.Location) || !Directory.Exists(t.Location)) { skipped++; continue; }
-                var dest = Path.Combine(target, Path.GetFileName(t.Location.TrimEnd(Path.DirectorySeparatorChar)));
-                if (Directory.Exists(dest)) dest += "_" + Guid.NewGuid().ToString("N").Substring(0, 6);
-                Directory.Move(t.Location, dest);
-                moved++;
+                if (transfer.IsActiveTransfer)
+                {
+                    NoteManualCancel(transfer.Id);
+                    await _api.PostAsync(transfer.IsTorrent ? "api/torrents/cancel" : "api/downloads/cancel", new { id = transfer.Id });
+                }
+                else
+                {
+                    await _api.PostAsync(transfer.IsTorrent ? "api/torrents/resume" : "api/downloads/resume",
+                        new { id = transfer.Id, interfaceIndices = indices });
+                }
+            }
+            catch (Exception exception) when (IsServiceException(exception))
+            {
+                errors.Add($"{transfer.Name}: {exception.Message}");
+            }
+        }
+        if (errors.Count > 0)
+            ShowError(errors[0] + (errors.Count > 1 ? $" (+{errors.Count - 1} more)" : ""));
+        else
+            ClearError();
+        await RefreshAsync();
+        UpdateActionStates();
+    }
+
+    private async Task OpenOrResumeTransferAsync(TransferViewModel transfer)
+    {
+        if (CanResumeTransfer(transfer))
+        {
+            await TogglePauseResumeAsync([transfer]);
+            return;
+        }
+        if (!transfer.IsCompleted && !transfer.IsTorrent)
+        {
+            OpenProgressWindow(transfer.Id);
+            return;
+        }
+        if (!transfer.IsCompleted)
+        {
+            ShowError("This torrent is not ready to open yet.");
+            return;
+        }
+
+        var path = transfer.IsTorrent ? "api/torrents/action" : "api/downloads/action";
+        try
+        {
+            await _api.PostAsync(path, new { id = transfer.Id, action = "open" });
+            ClearError();
+        }
+        catch (Exception exception) when (IsServiceException(exception))
+        {
+            // Missing or folder-backed download: reveal its containing folder instead.
+            try
+            {
+                await _api.PostAsync(path, new { id = transfer.Id, action = "open-folder" });
+                ClearError();
+            }
+            catch (Exception folderException) when (IsServiceException(folderException))
+            {
+                ShowError(exception.Message);
+            }
+        }
+        await RefreshAsync();
+        UpdateActionStates();
+    }
+
+    private bool OpenRowContextMenu()
+    {
+        var menu = TransferGrid.ContextMenu;
+        if (menu is null) return false;
+        UpdateActionStates();
+        if (TransferGrid.SelectedItem is { } selected &&
+            TransferGrid.ItemContainerGenerator.ContainerFromItem(selected) is DataGridRow row)
+            menu.PlacementTarget = row;
+        else
+            menu.PlacementTarget = TransferGrid;
+        menu.Placement = PlacementMode.Bottom;
+        menu.IsOpen = true;
+        return menu.IsOpen;
+    }
+
+    private void TransferGrid_PreviewMouseRightButtonDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        var row = FindAncestor<DataGridRow>(e.OriginalSource as DependencyObject);
+        if (row?.Item is not TransferViewModel transfer) return;
+        if (!TransferGrid.SelectedItems.Contains(transfer))
+        {
+            TransferGrid.SelectedItems.Clear();
+            TransferGrid.SelectedItems.Add(transfer);
+            UpdateActionStates();
+        }
+    }
+
+    private void TransferGrid_ContextMenuOpening(object sender, ContextMenuEventArgs e) => UpdateActionStates();
+
+    private void CopyUrl_Click(object sender, RoutedEventArgs e) => CopySelectedUrls();
+
+    private async void MoveTo_Click(object sender, RoutedEventArgs e)
+    {
+        var selected = SelectedTransfers();
+        if (selected.Count == 0) return;
+        try
+        {
+            var defaultFolder = "";
+            try
+            {
+                var location = await _api.GetAsync<JsonElement>("api/download-location");
+                if (location.TryGetProperty("directory", out var dirElement))
+                    defaultFolder = dirElement.GetString() ?? "";
             }
             catch
             {
+                // Fall back to user Downloads folder below.
+            }
+            if (!Directory.Exists(defaultFolder))
+                defaultFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+
+            using var dialog = new Forms.FolderBrowserDialog
+            {
+                SelectedPath = defaultFolder,
+                Description = "Move selected transfers to..."
+            };
+            UpdateActionStates();
+            if (dialog.ShowDialog() != Forms.DialogResult.OK || string.IsNullOrWhiteSpace(dialog.SelectedPath))
+                return;
+
+            var target = dialog.SelectedPath;
+            var moved = 0;
+            var errors = new List<string>();
+            foreach (var transfer in selected)
+            {
                 try
                 {
-                    if (!string.IsNullOrWhiteSpace(t.Location) && Directory.Exists(t.Location))
+                    if (transfer.IsActiveTransfer)
                     {
-                        var dest = Path.Combine(target, Path.GetFileName(t.Location.TrimEnd(Path.DirectorySeparatorChar)));
-                        CopyDirectory(t.Location, dest);
-                        Directory.Delete(t.Location, true);
-                        moved++;
-                        continue;
+                        NoteManualCancel(transfer.Id);
+                        await _api.PostAsync(transfer.IsTorrent ? "api/torrents/cancel" : "api/downloads/cancel", new { id = transfer.Id });
+                        for (var attempt = 0; attempt < 8; attempt++)
+                        {
+                            await Task.Delay(250);
+                            await RefreshAsync();
+                            if (!_transferItems.TryGetValue(transfer.Identity, out var current) || !current.IsActiveTransfer)
+                                break;
+                        }
                     }
+                    var path = transfer.IsTorrent ? "api/torrents/action" : "api/downloads/action";
+                    object body = transfer.IsTorrent
+                        ? new { id = transfer.Id, action = "move", destination = target }
+                        : new { id = transfer.Id, action = "move", destination = target, conflictPolicy = "number" };
+                    await _api.PostAsync(path, body);
+                    moved++;
                 }
-                catch { }
-                skipped++;
+                catch (Exception exception)
+                {
+                    errors.Add($"{transfer.Name}: {exception.Message}");
+                }
             }
+            await RefreshAsync();
+            UpdateActionStates();
+            if (errors.Count > 0)
+                ShowError($"Moved {moved} of {selected.Count}. {errors[0]}" + (errors.Count > 1 ? $" (+{errors.Count - 1} more)" : ""));
+            else
+                MessageBox.Show($"Moved {moved} of {selected.Count} transfer(s).", "Move to...", MessageBoxButton.OK, MessageBoxImage.Information);
         }
-        MessageBox.Show($"Moved {moved} of {selected.Count} (skipped {skipped}).", "Move to...", MessageBoxButton.OK, MessageBoxImage.Information);
-    }
-
-    private static void CopyDirectory(string source, string dest)
-    {
-        Directory.CreateDirectory(dest);
-        foreach (var f in Directory.GetFiles(source)) File.Copy(f, Path.Combine(dest, Path.GetFileName(f)), true);
-        foreach (var d in Directory.GetDirectories(source)) CopyDirectory(d, Path.Combine(dest, Path.GetFileName(d)));
+        catch (Exception exception)
+        {
+            ShowError("Could not move transfers: " + exception.Message);
+        }
+        finally
+        {
+            UpdateActionStates();
+        }
     }
 
     private void UpdateBrowserExtensionUi(BrowserIntegration browser)
@@ -1552,7 +2381,7 @@ public partial class MainWindow : Window
 
     private async void LaunchProxyApp_Click(object sender, RoutedEventArgs e)
     {
-        var choice = SplixoMessageWindow.Show(this,
+        var choice = ShowModalMessage(
             "Launch Steam through Splixo's local proxy?\n\nYes: Launch Steam\nNo: Choose another executable (.exe)\nCancel: Close",
             "Launch App via Proxy", MessageWindowButtonSet.YesNoCancel, MessageWindowIcon.Question);
         if (choice == MessageBoxResult.Cancel) return;
@@ -1653,14 +2482,14 @@ public partial class MainWindow : Window
 
     private void TransferGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        UpdateActionStates();
         if (!_loaded || _restoringSelection) return;
         if (TransferGrid.SelectedItem is not null)
         {
             _inspectorCollapsedByUser = false;
             _forceExpandWhenEmpty = false;
         }
-        UpdateInspectorVisibility();
-        RenderInspector();
+        RefreshInspectorState();
     }
 
     private void CollapseInspector_Click(object sender, RoutedEventArgs e)
@@ -1675,8 +2504,7 @@ public partial class MainWindow : Window
         _inspectorCollapsedByUser = false;
         if (TransferGrid.SelectedItem is null)
             _forceExpandWhenEmpty = true;
-        UpdateInspectorVisibility();
-        RenderInspector();
+        RefreshInspectorState();
     }
 
     private void ToggleInspector_Click(object sender, RoutedEventArgs e)
@@ -1697,6 +2525,16 @@ public partial class MainWindow : Window
         CollapsedInspectorHint.Text = selected is not null
             ? $"  —  {selected.Name}"
             : "  —  Select a transfer to inspect";
+    }
+
+    private void RefreshInspectorState()
+    {
+        var wasVisible = InspectorPanel.Visibility == Visibility.Visible;
+        UpdateInspectorVisibility();
+        if (InspectorPanel.Visibility == Visibility.Visible)
+            RenderInspector();
+        else if (wasVisible)
+            InspectorContent.Content = CreateEmptyInspector();
     }
 
     private void InspectorTabs_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -2214,7 +3052,7 @@ public partial class MainWindow : Window
 
     private void About_Click(object sender, RoutedEventArgs e)
     {
-        SplixoMessageWindow.Show(this,
+        ShowModalMessage(
             "Splixo\n\nA multi-adapter download manager for Windows.\n\nTraffic is distributed across separate connections; a single connection is not transparently bonded.",
             "About Splixo", MessageWindowButtonSet.Ok, MessageWindowIcon.Information);
     }

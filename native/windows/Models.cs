@@ -155,6 +155,25 @@ public sealed class SystemProxyStatus
     public string Notice { get; set; } = "";
 }
 
+public sealed class InterceptStatus
+{
+    public bool Supported { get; set; }
+    public bool Enabled { get; set; }
+    public bool Running { get; set; }
+    public string Host { get; set; } = "";
+    public int Port { get; set; }
+    public string ProxyAddress { get; set; } = "";
+    public string PACPath { get; set; } = "";
+    public bool CAInstalled { get; set; }
+    public bool CATrusted { get; set; }
+    public string CACommonName { get; set; } = "";
+    public string CAThumbprint { get; set; } = "";
+    public List<string> BypassDomains { get; set; } = [];
+    public bool RangeMedia { get; set; }
+    public bool InterceptPDF { get; set; }
+    public string LastError { get; set; } = "";
+}
+
 public sealed class BrowserDuplicateNotice
 {
     public string Id { get; set; } = "";
@@ -317,6 +336,12 @@ public sealed class TransferViewModel : ObservableModel
             ? $"{Networks.Count} paths"
             : "—";
     public string AddedText => AddedAt == default ? "—" : AddedAt.ToLocalTime().ToString("dd/MM/yyyy", CultureInfo.CurrentCulture);
+    public double SortEtaSeconds => DisplayState is "Completed" or "Seeding" || SpeedBps <= 0 || Size <= Downloaded
+        ? double.MaxValue
+        : Math.Max(0, (Size - Downloaded) / (double)SpeedBps);
+    public int SortConnections => IsTorrent
+        ? Peers
+        : State is "downloading" or "resuming" ? Networks.Count : -1;
     public string Category => GetCategory(Name);
     public string CategoryIcon => GetCategoryIcon(Name, Category, IsTorrent);
     public bool IsCompleted => DisplayState == "Completed";
@@ -508,6 +533,8 @@ public sealed class TransferViewModel : ObservableModel
         OnPropertyChanged(nameof(IsActiveTransfer));
         OnPropertyChanged(nameof(InlineSegmentStates));
         OnPropertyChanged(nameof(DownloadedText));
+        OnPropertyChanged(nameof(SortEtaSeconds));
+        OnPropertyChanged(nameof(SortConnections));
         OnPropertyChanged(nameof(Identity));
     }
 

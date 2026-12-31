@@ -12,13 +12,20 @@ internal sealed class SplixoApi : IDisposable
     };
 
     private readonly HttpClient _http;
+    private readonly HttpClient _httpLong;
 
     public SplixoApi(string address)
     {
+        var baseAddress = new Uri(address, UriKind.Absolute);
         _http = new HttpClient
         {
-            BaseAddress = new Uri(address, UriKind.Absolute),
+            BaseAddress = baseAddress,
             Timeout = TimeSpan.FromSeconds(8)
+        };
+        _httpLong = new HttpClient
+        {
+            BaseAddress = baseAddress,
+            Timeout = TimeSpan.FromMinutes(5)
         };
     }
 
@@ -40,6 +47,11 @@ internal sealed class SplixoApi : IDisposable
     public Task<T> PostAsync<T>(string path, object body, CancellationToken cancellationToken = default) =>
         SendAsync<T>(HttpMethod.Post, path, body, cancellationToken);
 
+    // Certificate trust prompts (certutil) can wait on the user's Yes/No choice,
+    // so these endpoints need a longer timeout than ordinary dashboard calls.
+    public Task<T> PostLongAsync<T>(string path, object body, CancellationToken cancellationToken = default) =>
+        SendAsync<T>(HttpMethod.Post, path, body, cancellationToken, _httpLong);
+
     public Task PostAsync(string path, object body, CancellationToken cancellationToken = default) =>
         SendAsync<JsonElement>(HttpMethod.Post, path, body, cancellationToken);
 
@@ -47,8 +59,10 @@ internal sealed class SplixoApi : IDisposable
         HttpMethod method,
         string path,
         object? body,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        HttpClient? client = null)
     {
+        var http = client ?? _http;
         using var request = new HttpRequestMessage(method, path);
         if (method != HttpMethod.Get)
         {
@@ -56,7 +70,7 @@ internal sealed class SplixoApi : IDisposable
             request.Content = JsonContent.Create(body, options: JsonOptions);
         }
 
-        using var response = await _http.SendAsync(request, cancellationToken);
+        using var response = await http.SendAsync(request, cancellationToken);
         var content = await response.Content.ReadAsStringAsync(cancellationToken);
         if (!response.IsSuccessStatusCode)
         {
@@ -86,7 +100,11 @@ internal sealed class SplixoApi : IDisposable
         return result ?? throw new InvalidOperationException($"The Splixo service returned an empty response for {path}.");
     }
 
-    public void Dispose() => _http.Dispose();
+    public void Dispose()
+    {
+        _http.Dispose();
+        _httpLong.Dispose();
+    }
 }
 
 internal sealed class SplixoApiException(string message, IReadOnlyList<DownloadSnapshot>? duplicates)
