@@ -79,7 +79,7 @@ Section: net
 Priority: optional
 Architecture: amd64
 Depends: libgtk-3-0, xdg-utils
-Maintainer: A2L <aa13244296-ux@users.noreply.github.com>
+Maintainer: A2L <DoctorSaab-001@users.noreply.github.com>
 Description: Multi-adapter download and network manager
  Splixo can bind separate download connections to selected physical network
  adapters. The system-wide Wintun router is available on Windows only.

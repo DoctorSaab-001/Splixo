@@ -15,8 +15,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/aa13244296-ux/splixo/pkg/client"
-	"github.com/aa13244296-ux/splixo/pkg/profiles"
+	"github.com/DoctorSaab-001/splixo/pkg/client"
+	"github.com/DoctorSaab-001/splixo/pkg/profiles"
 	"github.com/gen2brain/beeep"
 )
 

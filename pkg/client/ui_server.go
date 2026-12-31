@@ -19,8 +19,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/aa13244296-ux/splixo/pkg/profiles"
-	"github.com/aa13244296-ux/splixo/web"
+	"github.com/DoctorSaab-001/splixo/pkg/profiles"
+	"github.com/DoctorSaab-001/splixo/web"
 )
 
 // UIServer serves the modern Gaming Booster Dashboard and REST API.

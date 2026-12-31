@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/aa13244296-ux/splixo/pkg/profiles"
+	"github.com/DoctorSaab-001/splixo/pkg/profiles"
 )
 
 // UserConfig represents the persistent settings and custom entries of the gamer.

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aa13244296-ux/splixo/pkg/profiles"
+	"github.com/DoctorSaab-001/splixo/pkg/profiles"
 )
 
 // diagnosticsSnapshotVersion is the only snapshot schema this build reads.

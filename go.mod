@@ -1,4 +1,4 @@
-module github.com/aa13244296-ux/splixo
+module github.com/DoctorSaab-001/splixo
 
 go 1.26.3
 

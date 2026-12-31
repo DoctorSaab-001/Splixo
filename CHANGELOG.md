@@ -36,7 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Installers and publishing
 
 - Added a Windows x64 setup installer and a Debian/Ubuntu amd64 package to the GitHub release workflow.
-- Updated release publishing to upload assets directly to `aa13244296-ux/Splixo`.
+- Updated release publishing to upload assets directly to `DoctorSaab-001/splixo`.
 - Added release checksums and portable Windows, Linux, macOS, and historical relay archives.
 
 ### Download and torrent queues
