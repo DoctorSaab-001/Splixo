@@ -63,11 +63,13 @@ func isBrowserExtensionRequest(origin *url.URL, method, path string) bool {
 	case http.MethodGet, http.MethodHead:
 		return path == "/api/download-networks" || path == "/api/downloads" ||
 			path == "/api/browser-integration" ||
+			path == "/api/intercept/status" ||
 			path == "/api/browser-downloads/prompt"
 	case http.MethodPost:
 		return path == "/api/downloads" || path == "/api/downloads/cancel" ||
 			path == "/api/downloads/discard" || path == "/api/downloads/refresh" ||
 			path == "/api/torrents" ||
+			path == "/api/intercept/bypass" ||
 			path == "/api/browser-integration/heartbeat" ||
 			path == "/api/browser-downloads/pending" ||
 			path == "/api/browser-downloads/prompt"

@@ -38,6 +38,8 @@ type UIServer struct {
 	localProxy                   *LocalProxyManager
 	localRouter                  localSystemRouter
 	systemProxy                  *SystemProxyManager
+	intercept                    *InterceptManager
+	transferDedup                *transferDedupGuard
 	webDir                       string
 	server                       *http.Server
 	configStore                  *ConfigStore
@@ -101,6 +103,8 @@ func NewUIServer(pm *profiles.Manager, webDir string) *UIServer {
 	}
 
 	downloads := NewDownloadManager(downloadDir)
+	dedup := newTransferDedupGuard(defaultTransferDedupTTL)
+	intercept := NewInterceptManager(downloads, cs, dedup)
 	server := &UIServer{
 		profileMgr:    pm,
 		downloads:     downloads,
@@ -109,12 +113,15 @@ func NewUIServer(pm *profiles.Manager, webDir string) *UIServer {
 		localProxy:    NewLocalProxyManager(),
 		localRouter:   router,
 		systemProxy:   NewSystemProxyManager(),
+		intercept:     intercept,
+		transferDedup: dedup,
 		webDir:        webDir,
 		configStore:   cs,
 	}
 	connectTransferManagers(server.downloads, server.torrents)
 	server.downloads.autoResumePaused(context.Background())
 	server.torrents.autoResumePaused(context.Background())
+	intercept.RestoreOnStartup()
 	return server
 }
 
@@ -153,6 +160,11 @@ func (u *UIServer) setupRoutes() *http.ServeMux {
 	mux.HandleFunc("/api/local-router/rate-limit", u.handleLocalRouterRateLimit)
 	mux.HandleFunc("/api/launch-proxy", u.handleProxyLaunch)
 	mux.HandleFunc("/api/system-proxy", u.handleSystemProxy)
+	mux.HandleFunc("/api/intercept/status", u.handleInterceptStatus)
+	mux.HandleFunc("/api/intercept/bypass", u.handleInterceptBypass)
+	mux.HandleFunc("/api/intercept/pac", u.handleInterceptPAC)
+	mux.HandleFunc("/api/intercept/install-ca", u.handleInterceptInstallCA)
+	mux.HandleFunc("/api/intercept/uninstall-ca", u.handleInterceptUninstallCA)
 	mux.HandleFunc("/api/games", u.handleGames)
 	mux.HandleFunc("/api/detected-processes", u.handleDetectedProcesses)
 	mux.HandleFunc("/api/game-connections", u.handleGameConnections)
@@ -216,6 +228,9 @@ func (u *UIServer) shutdownResources() {
 	u.shutdownOnce.Do(func() {
 		u.systemProxyMu.Lock()
 		defer u.systemProxyMu.Unlock()
+		if u.intercept != nil {
+			u.intercept.Stop()
+		}
 		if u.systemProxy != nil {
 			if err := u.systemProxy.Restore(); err != nil {
 				log.Printf("[System Proxy] Restore on exit failed: %v", err)

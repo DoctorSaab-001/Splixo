@@ -325,16 +325,19 @@ func (m *DownloadManager) OpenFolder(id string) error {
 	if task == nil {
 		return errors.New("download not found")
 	}
-	task.mu.Lock()
-	folder := filepath.Dir(task.final)
+	final := task.final
 	task.mu.Unlock()
+	if _, err := os.Stat(final); err == nil {
+		return openTransferPath(final, true)
+	}
+	folder := filepath.Dir(final)
 	if info, err := os.Stat(folder); err != nil || !info.IsDir() {
 		if err != nil {
 			return fmt.Errorf("inspect download folder: %w", err)
 		}
 		return errors.New("download folder does not exist")
 	}
-	return openTransferPath(folder, true)
+	return openTransferPath(folder, false)
 }
 
 func (m *TorrentManager) Move(id, destination string) (TorrentSnapshot, error) {
@@ -497,14 +500,17 @@ func (m *TorrentManager) OpenFolder(id string) error {
 	if pathErr != nil {
 		return pathErr
 	}
-	info, err := os.Stat(path)
-	if err != nil {
-		return fmt.Errorf("inspect torrent data folder: %w", err)
+	if _, err := os.Stat(path); err == nil {
+		return openTransferPath(path, true)
 	}
-	if !info.IsDir() {
-		path = filepath.Dir(path)
+	parent := filepath.Dir(path)
+	if info, err := os.Stat(parent); err != nil || !info.IsDir() {
+		if err != nil {
+			return fmt.Errorf("inspect torrent data folder: %w", err)
+		}
+		return errors.New("torrent data folder does not exist")
 	}
-	return openTransferPath(path, true)
+	return openTransferPath(parent, false)
 }
 
 func selectTransferDirectory() (string, error) {

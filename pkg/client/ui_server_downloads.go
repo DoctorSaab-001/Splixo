@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 func (u *UIServer) handleDownloadNetworks(w http.ResponseWriter, r *http.Request) {
@@ -177,6 +178,31 @@ func (u *UIServer) handleDownloads(w http.ResponseWriter, r *http.Request) {
 		}
 		if strings.TrimSpace(options.OutputDirectory) == "" {
 			options.OutputDirectory = u.downloadLocation()
+		}
+		// Share the in-flight URL guard with the local intercept proxy so the
+		// extension's safety net and a proxy 204 handoff cannot add the same
+		// transfer twice while the first one is still probing.
+		if u.transferDedup != nil && strings.TrimSpace(request.URL) != "" {
+			dedupKey := transferDedupKey(request.URL)
+			if !u.transferDedup.Claim(dedupKey) {
+				for attempt := 0; attempt < 20; attempt++ {
+					matches := u.downloads.FindDuplicates(request.URL, request.Filename, request.ReplaceID)
+					if len(matches) > 0 {
+						snapshot := matches[0]
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(http.StatusOK)
+						_ = json.NewEncoder(w).Encode(struct {
+							DownloadSnapshot
+							Action string `json:"action"`
+						}{snapshot, "already_active"})
+						return
+					}
+					time.Sleep(50 * time.Millisecond)
+				}
+				writeJSONError(w, http.StatusConflict, "Splixo is already capturing this download")
+				return
+			}
+			defer u.transferDedup.Release(dedupKey)
 		}
 		if request.DownloadLater {
 			snapshot, err = u.downloads.StartPausedWithOptions(r.Context(), request.URL, request.InterfaceIndices, request.Headers, options)

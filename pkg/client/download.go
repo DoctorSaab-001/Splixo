@@ -1052,6 +1052,16 @@ func probeRangedURLWithClient(ctx context.Context, target *url.URL, client *http
 				lastModified: response.Header.Get("Last-Modified"),
 			}, errDownloadRangeUnsupported
 		}
+		// Some non-resumable servers (notably Google Drive multi-part ZIPs)
+		// reject a byte-range probe with HTTP 400 instead of answering 200 or
+		// 416. Probe once more without Range to collect size/name metadata, then
+		// signal single-stream fallback instead of failing the download.
+		if response.StatusCode == http.StatusBadRequest ||
+			response.StatusCode == http.StatusMethodNotAllowed ||
+			response.StatusCode == http.StatusNotImplemented {
+			_ = response.Body.Close()
+			return probeRangedFallbackWithoutRange(ctx, target, client, headers)
+		}
 		return downloadProbe{}, downloadHTTPError(
 			response.StatusCode,
 			fmt.Sprintf("server did not honor byte ranges (HTTP %d)", response.StatusCode),
@@ -1075,6 +1085,46 @@ func probeRangedURLWithClient(ctx context.Context, target *url.URL, client *http
 		lastModified:  response.Header.Get("Last-Modified"),
 		supportsRange: true,
 	}, nil
+}
+
+// probeRangedFallbackWithoutRange retries a download metadata probe without a
+// Range header after the server rejected byte ranges with an error status. The
+// returned errDownloadRangeUnsupported routes the manager into the existing
+// single-stream fallback path.
+func probeRangedFallbackWithoutRange(ctx context.Context, target *url.URL, client *http.Client, headers http.Header) (downloadProbe, error) {
+	probeCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(probeCtx, http.MethodGet, target.String(), nil)
+	if err != nil {
+		return downloadProbe{}, err
+	}
+	setDownloadRequestHeaders(request, headers)
+	request.Header.Set("Accept-Encoding", "identity")
+	response, err := doDownloadRequest(client, request)
+	if err != nil {
+		return downloadProbe{}, err
+	}
+	defer func() {
+		if closeErr := response.Body.Close(); closeErr != nil {
+			log.Printf("[Downloads] Close fallback probe response: %s", redactDiagnosticText(closeErr.Error()))
+		}
+	}()
+	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		return downloadProbe{}, downloadHTTPError(
+			response.StatusCode,
+			fmt.Sprintf("server did not honor byte ranges (HTTP %d)", response.StatusCode),
+		)
+	}
+	size := response.ContentLength
+	if size < 0 {
+		size = 0
+	}
+	return downloadProbe{
+		size:         size,
+		filename:     responseFilename(response.Header, target),
+		etag:         response.Header.Get("ETag"),
+		lastModified: response.Header.Get("Last-Modified"),
+	}, errDownloadRangeUnsupported
 }
 
 func singlePathDownloadNetwork() DownloadNetwork {

@@ -1,10 +1,12 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -525,5 +527,95 @@ func TestDownloadReplacementRestoresAfterRestart(t *testing.T) {
 	}
 	if restored.replaceTo != target || restored.final != staging {
 		t.Fatalf("restored replacement paths = %q -> %q, want %q -> %q", restored.final, restored.replaceTo, staging, target)
+	}
+}
+
+func TestMoveFilePathKeepsSourceWhenCopyCannotStart(t *testing.T) {
+	root := t.TempDir()
+	source := filepath.Join(root, "payload.bin")
+	payload := []byte("cross-volume payload must survive a failed copy")
+	if err := os.WriteFile(source, payload, 0600); err != nil {
+		t.Fatal(err)
+	}
+	// destination parent is a regular file, so copy cannot create the destination.
+	blockingFile := filepath.Join(root, "not-a-directory")
+	if err := os.WriteFile(blockingFile, []byte("blocker"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	destination := filepath.Join(blockingFile, "payload.bin")
+	if err := moveFilePath(source, destination); err == nil {
+		t.Fatal("moveFilePath succeeded with an unwritable destination parent")
+	}
+	got, err := os.ReadFile(source)
+	if err != nil || string(got) != string(payload) {
+		t.Fatalf("source after failed move = %q, %v; want %q", got, err, payload)
+	}
+}
+
+func TestDownloadManagerCrossVolumeMoveUpdatesFinalPath(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("cross-volume D: -> C: move is a Windows-specific check")
+	}
+	sourceRoot, err := os.MkdirTemp(`D:\`, "splixo-move-src-*")
+	if err != nil {
+		t.Skipf("D: volume unavailable: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sourceRoot) })
+	destRoot, err := os.MkdirTemp(`C:\`, "splixo-move-dst-*")
+	if err != nil {
+		t.Skipf("C: volume unavailable: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(destRoot) })
+
+	payload := bytes.Repeat([]byte("cross-volume payload\n"), 4096)
+	id := "cross-volume-move"
+	name := "volume-test.bin"
+	sourcePart := filepath.Join(sourceRoot, name+"."+id+".part")
+	if err := os.WriteFile(sourcePart, payload, 0600); err != nil {
+		t.Fatal(err)
+	}
+	manager := NewDownloadManager(sourceRoot)
+	t.Cleanup(func() { _ = manager.Close() })
+	sourceFinal := filepath.Join(sourceRoot, name)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	task := &downloadTask{
+		id:         id,
+		name:       name,
+		state:      "paused",
+		size:       int64(len(payload)),
+		partPath:   sourcePart,
+		final:      sourceFinal,
+		target:     "https://example.test/volume-test.bin",
+		resumePath: filepath.Join(manager.resumeDir, id+".json"),
+		chunkSize:  int64(len(payload)),
+		completed:  []bool{false},
+		ctx:        ctx,
+		cancel:     cancel,
+	}
+	manager.tasks[id] = task
+	manager.reserved[sourceFinal] = struct{}{}
+
+	snapshot, err := manager.MoveWithConflictPolicy(id, destRoot, "number")
+	if err != nil {
+		t.Fatalf("cross-volume move D: -> C: failed: %v", err)
+	}
+	wantFinal := filepath.Join(destRoot, name)
+	wantPart := wantFinal + "." + id + ".part"
+	if snapshot.Location != wantFinal {
+		t.Fatalf("snapshot location = %q, want %q", snapshot.Location, wantFinal)
+	}
+	got, err := os.ReadFile(wantPart)
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("destination part content = %d bytes, %v; want %d bytes", len(got), err, len(payload))
+	}
+	if _, err := os.Lstat(sourcePart); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("source should be removed after verified copy, stat err = %v", err)
+	}
+	if task.final != wantFinal || task.partPath != wantPart {
+		t.Fatalf("task paths = %q / %q, want %q / %q (Open Containing Folder target)", task.final, task.partPath, wantFinal, wantPart)
+	}
+	if task.state != "paused" {
+		t.Fatalf("task state after move = %q, want paused (no auto-resume)", task.state)
 	}
 }

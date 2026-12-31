@@ -24,6 +24,18 @@ type UserConfig struct {
 	AdapterRateCaps           map[int]uint64                `json:"adapterRateCaps,omitempty"`
 	DownloadDirectory         string                        `json:"downloadDirectory,omitempty"`
 	RememberedDuplicateAction string                        `json:"rememberedDuplicateAction,omitempty"`
+	InterceptEnabled          bool                          `json:"interceptEnabled,omitempty"`
+	InterceptBypassDomains    []string                      `json:"interceptBypassDomains"`
+	InterceptRangeMedia       bool                          `json:"interceptRangeMedia,omitempty"`
+	InterceptPDF              bool                          `json:"interceptPdf,omitempty"`
+}
+
+// InterceptConfig is the persisted Zero-Trace Browser Intercept preference.
+type InterceptConfig struct {
+	Enabled       bool
+	BypassDomains []string
+	RangeMedia    bool
+	InterceptPDF  bool
 }
 
 // GameServerRecord remembers one measured game-server endpoint (GearUP keeps a
@@ -212,7 +224,66 @@ func (cs *ConfigStore) Get() UserConfig {
 		}
 		config.Tweaks = tweaks
 	}
+	if cs.config.InterceptBypassDomains != nil {
+		config.InterceptBypassDomains = append([]string(nil), cs.config.InterceptBypassDomains...)
+	}
 	return config
+}
+
+// InterceptConfig returns the persisted Zero-Trace Browser Intercept settings,
+// seeding the bypass list with common banking and authentication hosts when the
+// user has not customized it yet.
+func (cs *ConfigStore) InterceptConfig() InterceptConfig {
+	cs.mu.RLock()
+	defer cs.mu.RUnlock()
+	bypass := cs.config.InterceptBypassDomains
+	if bypass == nil {
+		bypass = defaultInterceptBypassDomains()
+	}
+	return InterceptConfig{
+		Enabled:       cs.config.InterceptEnabled,
+		BypassDomains: append([]string(nil), bypass...),
+		RangeMedia:    cs.config.InterceptRangeMedia,
+		InterceptPDF:  cs.config.InterceptPDF,
+	}
+}
+
+// SetInterceptConfig persists the Zero-Trace Browser Intercept settings.
+func (cs *ConfigStore) SetInterceptConfig(config InterceptConfig) error {
+	var normalized []string
+	if config.BypassDomains == nil {
+		normalized = defaultInterceptBypassDomains()
+	} else {
+		normalized = normalizeDomainList(config.BypassDomains)
+		if len(normalized) == 0 {
+			// An empty bypass list resets to the default banking/auth bypass
+			// domains rather than wiping them out.
+			normalized = defaultInterceptBypassDomains()
+		}
+	}
+	cs.mu.Lock()
+	previous := cs.config
+	cs.config.InterceptEnabled = config.Enabled
+	cs.config.InterceptBypassDomains = normalized
+	cs.config.InterceptRangeMedia = config.RangeMedia
+	cs.config.InterceptPDF = config.InterceptPDF
+	err := cs.saveLocked()
+	if err != nil {
+		cs.config = previous
+	}
+	cs.mu.Unlock()
+	if err != nil {
+		return fmt.Errorf("save intercept settings: %w", err)
+	}
+	return nil
+}
+
+// SetInterceptEnabled persists only the enabled flag while keeping the bypass
+// list and other intercept settings intact.
+func (cs *ConfigStore) SetInterceptEnabled(enabled bool) error {
+	current := cs.InterceptConfig()
+	current.Enabled = enabled
+	return cs.SetInterceptConfig(current)
 }
 
 // SetAdapterRateCap persists a per-interface byte rate. A zero limit removes
