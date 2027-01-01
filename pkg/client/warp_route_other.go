@@ -33,6 +33,7 @@ func localRouterPhysicalUnderlayName() (string, error) {
 	return "", errWARPRouteLookupUnavailable
 }
 
+//nolint:unused
 func warpRouterConflictMessage(adapter string) string {
 	if adapter == "" {
 		adapter = "your physical network adapter"
