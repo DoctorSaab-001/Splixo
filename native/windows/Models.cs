@@ -61,13 +61,89 @@ public sealed class DownloadSnapshot
         Location
     }.Where(part => !string.IsNullOrWhiteSpace(part)));
 
-    private static string FormatBytes(long bytes) =>
+    internal static string FormatBytes(long bytes) =>
         bytes >= 1024L * 1024 * 1024
             ? $"{bytes / 1024d / 1024d / 1024d:0.00} GB"
             : $"{bytes / 1024d / 1024d:0.0} MB";
 
     internal static string FormatRate(long bytesPerSecond) =>
         $"{bytesPerSecond / 1024d / 1024d:0.00} MB/s";
+}
+
+public sealed class YouTubeFormat
+{
+    public string FormatId { get; set; } = "";
+    public string Format { get; set; } = "";
+    public string Extension { get; set; } = "";
+    public int Width { get; set; }
+    public int Height { get; set; }
+    public int FPS { get; set; }
+    public bool HasVideo { get; set; }
+    public bool HasAudio { get; set; }
+    public long Filesize { get; set; }
+    public long FilesizeApprox { get; set; }
+    public long Bitrate { get; set; }
+    public bool RequiresFFmpeg { get; set; }
+    public string Note { get; set; } = "";
+    public string Quality { get; set; } = "";
+    public long Size => Filesize > 0 ? Filesize : FilesizeApprox;
+    public string SizeText => Size > 0 ? DownloadSnapshot.FormatBytes(Size) : "unknown";
+    public string FfmpegText => RequiresFFmpeg ? "needed" : "no";
+    public override string ToString() =>
+        $"{Format}  {(Bitrate > 0 ? Bitrate / 1000 + " kbps" : "")}  {SizeText}".Trim();
+}
+
+public sealed class YouTubeProbe
+{
+    public string VideoId { get; set; } = "";
+    public string Title { get; set; } = "";
+    public string Uploader { get; set; } = "";
+    public long Duration { get; set; }
+    public List<YouTubeFormat> Formats { get; set; } = [];
+    public string BestFormat { get; set; } = "";
+    public string BestAudioOnly { get; set; } = "";
+    public string Warning { get; set; } = "";
+}
+
+public sealed class YouTubeJob
+{
+    public string Id { get; set; } = "";
+    public string Url { get; set; } = "";
+    public string Title { get; set; } = "";
+    public string FormatId { get; set; } = "";
+    public string Format { get; set; } = "";
+    public string OutputDirectory { get; set; } = "";
+    public string State { get; set; } = "";
+    public long BytesDownloaded { get; set; }
+    public long Size { get; set; }
+    public long SpeedBps { get; set; }
+    public string ETA { get; set; } = "";
+    public string Error { get; set; } = "";
+    public string ErrorReason { get; set; } = "";
+    public DateTimeOffset CreatedAt { get; set; }
+    public DateTimeOffset UpdatedAt { get; set; }
+}
+
+public sealed class DownloadLocationSnapshot
+{
+    public string Directory { get; set; } = "";
+}
+
+public sealed class YouTubeHistoryEntry
+{
+    public string Source { get; set; } = "";
+    public string Id { get; set; } = "";
+    public string Url { get; set; } = "";
+    public string Title { get; set; } = "";
+    public string FormatId { get; set; } = "";
+    public string Format { get; set; } = "";
+    public string State { get; set; } = "";
+    public long BytesDownloaded { get; set; }
+    public long Size { get; set; }
+    public string Error { get; set; } = "";
+    public string ErrorReason { get; set; } = "";
+    public DateTimeOffset CreatedAt { get; set; }
+    public DateTimeOffset UpdatedAt { get; set; }
 }
 
 public sealed class TorrentFileSnapshot

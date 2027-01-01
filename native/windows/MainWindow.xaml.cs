@@ -1031,6 +1031,12 @@ public partial class MainWindow : Window
 
     private async void AddUrl_Click(object sender, RoutedEventArgs e) => await OpenAddUrlDialogAsync();
 
+    private void YouTube_Click(object sender, RoutedEventArgs e)
+    {
+        var window = new YouTubeDownloadWindow(_api);
+        window.Show();
+    }
+
     private async Task OpenAddUrlDialogAsync(string? initialSource = null)
     {
         try

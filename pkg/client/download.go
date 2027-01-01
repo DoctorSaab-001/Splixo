@@ -1,7 +1,6 @@
 package client
 
 import (
-	"runtime"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -18,6 +17,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -28,11 +28,11 @@ import (
 )
 
 const (
-	downloadWorkersPerNetwork      = 4
-	downloadRangeRetries           = 2
-	maxDownloadChunkSize           = 8 << 20
-	downloadAdapterCooldown        = 2 * time.Minute
-	downloadWARPConflictCooldown   = 10 * time.Second
+	downloadWorkersPerNetwork    = 4
+	downloadRangeRetries         = 2
+	maxDownloadChunkSize         = 8 << 20
+	downloadAdapterCooldown      = 2 * time.Minute
+	downloadWARPConflictCooldown = 10 * time.Second
 )
 
 var errDownloadRangeUnsupported = errors.New("server stopped honoring byte-range requests")
@@ -41,6 +41,11 @@ var (
 	errDownloadReadIdle              = fmt.Errorf("download response stalled: %w", context.DeadlineExceeded)
 	errDownloadRepresentationChanged = errors.New("download representation changed")
 )
+
+// maxAutoRetryAttempts bounds automatic retries so a download that cannot resume
+// (stale representation, exhausted adapters) stops instead of retrying forever
+// with an ever-growing backoff.
+const maxAutoRetryAttempts = 8
 
 type downloadHTTPStatusError struct {
 	statusCode int
@@ -188,9 +193,11 @@ type DownloadSnapshot struct {
 	Location               string                    `json:"location"`
 	Size                   int64                     `json:"size"`
 	Downloaded             int64                     `json:"downloaded"`
+	BytesDownloaded        int64                     `json:"bytesDownloaded"`
 	SpeedBps               int64                     `json:"speedBps"`
 	Progress               float64                   `json:"progress"`
 	Error                  string                    `json:"error,omitempty"`
+	ErrorReason            string                    `json:"errorReason,omitempty"`
 	SinglePath             bool                      `json:"singlePath,omitempty"`
 	CanResume              bool                      `json:"canResume"`
 	AutoRetry              bool                      `json:"autoRetry"`
@@ -220,27 +227,28 @@ type downloadNetworkMeter struct {
 }
 
 type downloadTask struct {
-	mu         sync.Mutex
-	id         string
-	name       string
-	addedAt    time.Time
-	state      string
-	size       int64
-	err        string
-	file       *os.File
-	partPath   string
-	final      string
-	target     string
-	etag       string
-	modified   string
-	replaceID  string
-	replaceTo  string
-	headers    http.Header
-	resumePath string
-	streaming  bool
-	ctx        context.Context
-	cancel     context.CancelFunc
-	rangeCtx   context.Context
+	mu          sync.Mutex
+	id          string
+	name        string
+	addedAt     time.Time
+	state       string
+	size        int64
+	err         string
+	errorReason string
+	file        *os.File
+	partPath    string
+	final       string
+	target      string
+	etag        string
+	modified    string
+	replaceID   string
+	replaceTo   string
+	headers     http.Header
+	resumePath  string
+	streaming   bool
+	ctx         context.Context
+	cancel      context.CancelFunc
+	rangeCtx    context.Context
 
 	checkpointMu     sync.Mutex
 	progressMu       sync.Mutex
@@ -354,7 +362,6 @@ func (m *DownloadManager) SetOutputDirectory(outputDir string) error {
 	m.outputDir = filepath.Clean(abs)
 	return nil
 }
-
 
 func (health *downloadRouteHealth) failure(target *url.URL, network DownloadNetwork, now time.Time) (error, bool) {
 	if health == nil || target == nil {
@@ -2453,6 +2460,20 @@ func isRetryableDownloadFailure(err error) bool {
 	return errors.As(err, &urlErr)
 }
 
+// nextRetryPlan decides whether a failed download keeps auto-retrying and what
+// the next attempt count will be. It gives up once the bounded attempt cap is
+// reached so unrecoverable downloads surface a terminal error instead of looping.
+func nextRetryPlan(retryCount int, err error) (autoRetry bool, nextCount int, giveUp bool) {
+	if !isRetryableDownloadFailure(err) {
+		return false, 0, false
+	}
+	nextCount = retryCount + 1
+	if nextCount > maxAutoRetryAttempts {
+		return false, maxAutoRetryAttempts, true
+	}
+	return true, nextCount, false
+}
+
 type downloadChunkWriter struct {
 	file   *os.File
 	offset int64
@@ -2704,18 +2725,30 @@ func (m *DownloadManager) finish(task *downloadTask, state string, err error) {
 	}
 	task.mu.Lock()
 	task.state = state
-	task.autoRetry = state == "failed" && isRetryableDownloadFailure(err)
-	task.addressRefreshRequired = state == "failed" && !task.autoRetry && downloadNeedsAddressRefresh(err)
-	autoRetry := task.autoRetry
-	if task.autoRetry {
-		task.retryCount++
-		task.retryAfter = time.Now().Add(time.Second * time.Duration(1<<min(task.retryCount, 6)))
-	} else {
-		task.retryAfter = time.Time{}
-		task.retryCount = 0
-	}
 	if err != nil {
-		task.err = userFacingDownloadError(err)
+		task.errorReason = redactDiagnosticText(err.Error())
+	} else {
+		task.errorReason = ""
+	}
+	autoRetry, nextCount, giveUp := nextRetryPlan(task.retryCount, err)
+	task.autoRetry = autoRetry
+	if giveUp {
+		task.retryCount = maxAutoRetryAttempts
+		task.retryAfter = time.Time{}
+	} else if autoRetry {
+		task.retryCount = nextCount
+		task.retryAfter = time.Now().Add(time.Second * time.Duration(1<<min(nextCount, 6)))
+	} else {
+		task.retryCount = 0
+		task.retryAfter = time.Time{}
+	}
+	task.addressRefreshRequired = state == "failed" && !autoRetry && downloadNeedsAddressRefresh(err)
+	if err != nil {
+		if giveUp {
+			task.err = fmt.Sprintf("Gave up after %d automatic attempts: %s", maxAutoRetryAttempts, userFacingDownloadError(err))
+		} else {
+			task.err = userFacingDownloadError(err)
+		}
 	} else if state == "completed" {
 		task.err = ""
 		task.addressRefreshRequired = false
@@ -3267,8 +3300,10 @@ func (task *downloadTask) snapshot() DownloadSnapshot {
 		Location:               task.final,
 		Size:                   task.size,
 		Downloaded:             downloaded,
+		BytesDownloaded:        downloaded,
 		SpeedBps:               task.speedBps,
 		Error:                  task.err,
+		ErrorReason:            task.errorReason,
 		SinglePath:             task.singlePath.Load(),
 		CanResume:              (task.state == "paused" || task.state == "failed") && task.resumePath != "",
 		AutoRetry:              task.autoRetry,

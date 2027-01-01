@@ -1,7 +1,6 @@
-﻿package client
+package client
 
 import (
-	"strings"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -33,9 +33,11 @@ type downloadResumeRecord struct {
 	ReplaceID              string            `json:"replaceId,omitempty"`
 	ReplaceTo              string            `json:"replaceTo,omitempty"`
 	// History/persistence fields.
-	State     string    `json:"state,omitempty"`
-	Error     string    `json:"error,omitempty"`
-	UpdatedAt time.Time `json:"updatedAt,omitempty"`
+	State           string    `json:"state,omitempty"`
+	Error           string    `json:"error,omitempty"`
+	BytesDownloaded int64     `json:"bytesDownloaded,omitempty"`
+	ErrorReason     string    `json:"errorReason,omitempty"`
+	UpdatedAt       time.Time `json:"updatedAt,omitempty"`
 }
 
 func (m *DownloadManager) restore() error {
@@ -169,7 +171,6 @@ func (m *DownloadManager) restoreRecord(path string, record downloadResumeRecord
 	partPath := finalPath + "." + record.ID + ".part"
 	part, err := os.OpenFile(partPath, os.O_RDWR, 0600)
 	if err != nil {
-		// Preserve history even when partial file is gone.
 		addedAt := record.AddedAt
 		if addedAt.IsZero() {
 			if info, statErr := os.Stat(path); statErr == nil {
@@ -216,14 +217,20 @@ func (m *DownloadManager) restoreRecord(path string, record downloadResumeRecord
 		if task.err == "" && historyState == "failed" {
 			task.err = "Download data is missing from disk; history kept."
 		}
+		task.errorReason = record.ErrorReason
 		if len(record.Headers) > 0 {
 			task.headers = make(http.Header)
 			for name, value := range record.Headers {
 				task.headers.Set(name, value)
 			}
 		}
-		task.downloaded.Store(task.completedBytes())
-		return m.registerRestoredTask(task, finalPath)
+		if record.BytesDownloaded > 0 {
+			task.downloaded.Store(record.BytesDownloaded)
+		} else {
+			task.downloaded.Store(task.completedBytes())
+		}
+		err := m.registerRestoredTask(task, finalPath)
+		return err
 	}
 	info, err := part.Stat()
 	if err != nil {
@@ -276,6 +283,7 @@ func (m *DownloadManager) restoreRecord(path string, record downloadResumeRecord
 		rangeProgress:          make(map[int64]int64),
 		lastSample:             time.Now(),
 	}
+	task.errorReason = record.ErrorReason
 	// Never auto-prune failed/paused history; but keep auto-retry metadata.
 	// On startup, mark interrupted active states as paused (not auto-resumed).
 	switch state {
@@ -412,6 +420,8 @@ func (task *downloadTask) persistResumeState() error {
 		ReplaceTo:              task.replaceTo,
 		State:                  task.state,
 		Error:                  task.err,
+		BytesDownloaded:        task.downloaded.Load(),
+		ErrorReason:            task.errorReason,
 		UpdatedAt:              time.Now(),
 	}
 	resumePath := task.resumePath
@@ -428,7 +438,14 @@ func (task *downloadTask) persistResumeState() error {
 	if err := writeResumeState(resumePath, record); err != nil {
 		return fmt.Errorf("save download checkpoint: %w", err)
 	}
-	task.downloaded.Store(task.completedBytesForState())
+	next := task.completedBytesForState()
+	if task.state != "completed" && next == 0 {
+		// Preserve a history-only download that has a recorded byte count but
+		// no completed chunks or partial file on disk. Overwriting it with 0
+		// would lose bytesDownloaded/errorReason on the next restart.
+		next = task.downloaded.Load()
+	}
+	task.downloaded.Store(next)
 	return nil
 }
 
@@ -484,6 +501,8 @@ func (task *downloadTask) completeChunk(index int64) error {
 		ReplaceTo:              task.replaceTo,
 		State:                  task.state,
 		Error:                  task.err,
+		BytesDownloaded:        task.downloaded.Load(),
+		ErrorReason:            task.errorReason,
 		UpdatedAt:              time.Now(),
 	}
 	resumePath := task.resumePath

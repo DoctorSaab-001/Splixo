@@ -204,6 +204,7 @@
                             <ContextMenu x:Name="AppOverflowMenu">
                                 <MenuItem Header="_File">
                                     <MenuItem Header="Add URL..." Click="AddUrl_Click"/>
+                                    <MenuItem Header="YouTube..." Click="YouTube_Click"/>
                                     <MenuItem Header="Add Torrent or Magnet..." Click="AddTorrent_Click"/>
                                     <Separator/>
                                     <MenuItem x:Name="OverflowOpenFileMenuItem" Header="Open File" Click="OpenFile_Click"/>

@@ -55,6 +55,28 @@ internal sealed class SplixoApi : IDisposable
     public Task PostAsync(string path, object body, CancellationToken cancellationToken = default) =>
         SendAsync<JsonElement>(HttpMethod.Post, path, body, cancellationToken);
 
+    public Task<YouTubeProbe> ProbeYouTubeAsync(string url, CancellationToken cancellationToken = default) =>
+        SendAsync<YouTubeProbe>(HttpMethod.Post, "/api/youtube/formats", new { url }, cancellationToken);
+
+    public Task<YouTubeJob> DownloadYouTubeAsync(string url, string formatId, string outputDirectory, CancellationToken cancellationToken = default) =>
+        SendAsync<YouTubeJob>(HttpMethod.Post, "/api/youtube/download",
+            new { url, formatId, outputDirectory }, cancellationToken);
+
+    public Task<YouTubeJob[]> GetYouTubeJobsAsync(CancellationToken cancellationToken = default) =>
+        SendAsync<YouTubeJob[]>(HttpMethod.Get, "/api/youtube/jobs", null, cancellationToken);
+
+    public Task<YouTubeHistoryEntry[]> GetYouTubeHistoryAsync(CancellationToken cancellationToken = default) =>
+        SendAsync<YouTubeHistoryEntry[]>(HttpMethod.Get, "/api/youtube/history", null, cancellationToken);
+
+    public Task<DownloadLocationSnapshot> GetDownloadLocationAsync(CancellationToken cancellationToken = default) =>
+        SendAsync<DownloadLocationSnapshot>(HttpMethod.Get, "/api/download-location", null, cancellationToken);
+
+    public Task<object> CancelYouTubeAsync(string id, CancellationToken cancellationToken = default) =>
+        SendAsync<object>(HttpMethod.Post, "/api/youtube/cancel", new { id }, cancellationToken);
+
+    public Task<YouTubeJob> ResumeYouTubeAsync(string id, CancellationToken cancellationToken = default) =>
+        SendAsync<YouTubeJob>(HttpMethod.Post, "/api/youtube/resume", new { id }, cancellationToken);
+
     private async Task<T> SendAsync<T>(
         HttpMethod method,
         string path,

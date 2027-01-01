@@ -79,7 +79,55 @@ func defaultInterceptBypassDomains() []string {
 		"axisbank.com",
 		"kotak.com",
 		"postfinance.ch",
+		// AI / API / auth hosts: their JSON, GraphQL, and streaming responses
+		// must never be captured as downloads. Listed here by default and also
+		// enforced in classifyInterceptResponse as a hard guard.
+		"gemini.google.com",
+		"bard.google.com",
+		"aistudio.google.com",
+		"generativelanguage.googleapis.com",
+		"openai.com",
+		"api.openai.com",
+		"chatgpt.com",
+		"claude.ai",
+		"api.anthropic.com",
+		"perplexity.ai",
+		"huggingface.co",
+		"api.cohere.ai",
+		"replicate.com",
+		"poe.com",
 	}
+}
+
+// protectedInterceptDomains are hosts whose API/JSON/GraphQL responses are never
+// captured as downloads, independent of any user-edited bypass list. This is a
+// hard guard so a stale/custom bypass list cannot reintroduce the f.txt hijack.
+var protectedInterceptDomains = []string{
+	"gemini.google.com",
+	"bard.google.com",
+	"aistudio.google.com",
+	"generativelanguage.googleapis.com",
+	"openai.com",
+	"api.openai.com",
+	"chatgpt.com",
+	"claude.ai",
+	"api.anthropic.com",
+	"perplexity.ai",
+	"huggingface.co",
+	"api.cohere.ai",
+	"replicate.com",
+	"poe.com",
+}
+
+// hostIsProtectedAPI reports whether a host is a protected AI/API/auth endpoint.
+func hostIsProtectedAPI(rawHost string) bool {
+	host := stripHostPort(rawHost)
+	for _, domain := range protectedInterceptDomains {
+		if hostMatchesDomain(host, domain) {
+			return true
+		}
+	}
+	return false
 }
 
 // defaultInterceptExcludedExtensions skips adaptive-streaming pieces that
@@ -356,38 +404,38 @@ func isWebAssetContentType(base string) bool {
 }
 
 var downloadableBinaryMIMEs = map[string]struct{}{
-	"application/octet-stream":                      {},
-	"application/zip":                               {},
-	"application/x-zip":                             {},
-	"application/x-zip-compressed":                  {},
-	"application/x-rar":                             {},
-	"application/x-rar-compressed":                  {},
-	"application/vnd.rar":                           {},
-	"application/x-7z-compressed":                   {},
-	"application/x-7z":                              {},
-	"application/gzip":                              {},
-	"application/x-gzip":                            {},
-	"application/x-bzip2":                           {},
-	"application/x-xz":                              {},
-	"application/x-zstd":                            {},
-	"application/x-tar":                             {},
-	"application/x-compressed":                      {},
-	"application/x-archive":                         {},
-	"application/x-iso9660-image":                   {},
-	"application/x-msdownload":                      {},
-	"application/x-msdos-program":                   {},
-	"application/vnd.microsoft.portable-executable": {},
-	"application/x-msi":                             {},
-	"application/x-ms-installer":                    {},
-	"application/vnd.ms-cab-compressed":             {},
-	"application/x-apple-diskimage":                 {},
-	"application/vnd.android.package-archive":       {},
-	"application/x-debian-package":                  {},
-	"application/vnd.debian.binary-package":         {},
-	"application/x-rpm":                             {},
-	"application/java-archive":                      {},
-	"application/x-executable":                      {},
-	"application/x-sh":                              {},
+	"application/octet-stream":                          {},
+	"application/zip":                                   {},
+	"application/x-zip":                                 {},
+	"application/x-zip-compressed":                      {},
+	"application/x-rar":                                 {},
+	"application/x-rar-compressed":                      {},
+	"application/vnd.rar":                               {},
+	"application/x-7z-compressed":                       {},
+	"application/x-7z":                                  {},
+	"application/gzip":                                  {},
+	"application/x-gzip":                                {},
+	"application/x-bzip2":                               {},
+	"application/x-xz":                                  {},
+	"application/x-zstd":                                {},
+	"application/x-tar":                                 {},
+	"application/x-compressed":                          {},
+	"application/x-archive":                             {},
+	"application/x-iso9660-image":                       {},
+	"application/x-msdownload":                          {},
+	"application/x-msdos-program":                       {},
+	"application/vnd.microsoft.portable-executable":     {},
+	"application/x-msi":                                 {},
+	"application/x-ms-installer":                        {},
+	"application/vnd.ms-cab-compressed":                 {},
+	"application/x-apple-diskimage":                     {},
+	"application/vnd.android.package-archive":           {},
+	"application/x-debian-package":                      {},
+	"application/vnd.debian.binary-package":             {},
+	"application/x-rpm":                                 {},
+	"application/java-archive":                          {},
+	"application/x-executable":                          {},
+	"application/x-sh":                                  {},
 	"application/vnd.docker.image.rootfs.diff.tar.gzip": {},
 }
 
@@ -447,8 +495,14 @@ func classifyInterceptResponse(method string, reqHeader, respHeader http.Header,
 	if !strings.EqualFold(method, http.MethodGet) {
 		return InterceptDecision{Reason: "non-get"}
 	}
+	if statusCode == http.StatusNoContent || statusCode == http.StatusResetContent {
+		return InterceptDecision{Reason: "no-content"}
+	}
 	if statusCode != http.StatusOK {
 		return InterceptDecision{Reason: "non-200"}
+	}
+	if hostIsProtectedAPI(target.Hostname()) {
+		return InterceptDecision{Reason: "protected-api-host"}
 	}
 	if isBypassedHost(target.Hostname(), settings.BypassDomains) {
 		return InterceptDecision{Reason: "bypass-host"}
@@ -499,6 +553,20 @@ func classifyInterceptResponse(method string, reqHeader, respHeader http.Header,
 		decision.Reason = "page-asset"
 		return decision
 	}
+	// API/JSON/GraphQL/NdJSON/SSE payloads are never downloads, even when a
+	// server mislabels them as attachments. This blocks the 204/empty/JSON
+	// hijack that used to produce bogus f.txt captures from Gemini/GraphQL.
+	switch contentType {
+	case "application/json", "application/ld+json", "application/merge-patch+json",
+		"application/graphql", "application/x-graphql", "application/x-ndjson",
+		"text/json", "text/event-stream":
+		decision.Reason = "api-json"
+		return decision
+	}
+	if strings.EqualFold(strings.TrimSpace(respHeader.Get("Content-Length")), "0") {
+		decision.Reason = "empty-body"
+		return decision
+	}
 
 	switch {
 	case isAttachment:
@@ -520,6 +588,12 @@ func classifyInterceptResponse(method string, reqHeader, respHeader http.Header,
 		}
 	default:
 		decision.Reason = "no-download-signal"
+	}
+	if decision.Intercept && decision.Filename == "" {
+		// Never synthesize a capture without a real name (e.g. f.txt) from an
+		// ambiguous response.
+		decision.Intercept = false
+		decision.Reason = "no-filename"
 	}
 	return decision
 }

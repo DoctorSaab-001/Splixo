@@ -158,7 +158,31 @@
     })();
   }, true);
 
+  function isYouTubePage() {
+    const host = location.hostname.toLowerCase().replace(/^www\./, "");
+    return host === "youtube.com" || host === "m.youtube.com" || host === "music.youtube.com";
+  }
+
+  function isYouTubeURL(rawURL) {
+    try {
+      const url = new URL(rawURL, location.href);
+      const host = url.hostname.toLowerCase().replace(/^www\./, "");
+      if (host === "youtu.be")
+        return url.pathname.length > 1;
+      if (host === "youtube.com" || host === "m.youtube.com" || host === "music.youtube.com") {
+        return ["/watch", "/shorts/", "/embed/", "/live/"].some((path) =>
+          url.pathname === path || url.pathname.startsWith(path));
+      }
+    } catch {
+      return false;
+    }
+    return false;
+  }
+
   function addCandidate(rawURL) {
+    // Never offer the pill for YouTube playback: normal streaming must stay
+    // untouched. Links and video/audio context-menu entries still hand off.
+    if (isYouTubePage()) return;
     if (typeof rawURL !== "string" || !mediaExtensions.test(rawURL)) return;
     let url;
     try {

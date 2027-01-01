@@ -6,6 +6,7 @@ const preemptedDownloads = new Set();
 const preemptPromises = new Map();
 const restartingBrowserDownloads = new Set();
 const CONTEXT_MENU_ID = "splixo-download-with";
+const CONTEXT_MENU_YOUTUBE_ID = "splixo-download-youtube";
 // Cached read-only snapshot so chrome.downloads.onCreated/onDeterminingFilename
 // can preempt synchronously before any slow async storage/cookie/fetch work.
 let captureState = {
@@ -862,6 +863,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id || typeof message?.url !== "string" ||
       message.type !== "splixo-handoff") return;
+  if (isYouTubeURL(message.url)) {
+    downloadYouTubeToSplixo(message.url).then((result) => {
+      chrome.storage.local.set({
+        lastHandoffAccepted: result?.accepted === true,
+        lastHandoffURL: result?.accepted ? message.url : "",
+      });
+      sendResponse(result ?? { accepted: false, duplicate: false });
+    }).catch(() => {
+      sendResponse({ accepted: false, duplicate: false });
+    });
+    return true;
+  }
   forwardToSplixo(message.url, "", undefined).then((result) => {
     chrome.storage.local.set({
       lastHandoffAccepted: result.accepted,
@@ -941,6 +954,43 @@ function contextMenuFilename(rawURL) {
   }
 }
 
+function isYouTubeURL(rawURL) {
+  try {
+    const url = new URL(rawURL);
+    const host = url.hostname.toLowerCase().replace(/^www\./, "");
+    if (host === "youtu.be")
+      return url.pathname.length > 1;
+    if (host === "youtube.com" || host === "m.youtube.com" || host === "music.youtube.com") {
+      return ["/watch", "/shorts/", "/embed/", "/live/"].some((path) =>
+        url.pathname === path || url.pathname.startsWith(path));
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+async function downloadYouTubeToSplixo(url) {
+  const { splixoURL = "" } = await chrome.storage.local.get("splixoURL");
+  if (!splixoURL)
+    throw new Error("Splixo is not configured. Open the Splixo popup and connect it first.");
+  const response = await fetch(`${splixoURL}/api/youtube/download`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Splixo-Request": "1" },
+    body: JSON.stringify({ url, formatId: "best" }),
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok)
+    throw new Error(payload.error || `YouTube download failed (${response.status}).`);
+  return {
+    accepted: true,
+    duplicate: false,
+    id: payload.id || "",
+    name: payload.title || payload.url || url,
+    state: payload.state || "downloading",
+  };
+}
+
 function setupContextMenu() {
   if (!chrome.contextMenus?.create) return;
   chrome.contextMenus.removeAll(() => {
@@ -952,15 +1002,30 @@ function setupContextMenu() {
       // Reading lastError clears benign duplicate-ID errors after worker restarts.
       void chrome.runtime.lastError;
     });
+    chrome.contextMenus.create({
+      id: CONTEXT_MENU_YOUTUBE_ID,
+      title: "Download YouTube with Splixo",
+      contexts: ["link", "video", "audio"],
+    }, () => {
+      void chrome.runtime.lastError;
+    });
   });
 }
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
-  if (!info || info.menuItemId !== CONTEXT_MENU_ID) return;
+  if (!info || info.menuItemId !== CONTEXT_MENU_ID && info.menuItemId !== CONTEXT_MENU_YOUTUBE_ID) return;
   const url = info.linkUrl || info.srcUrl || info.pageUrl || "";
   if (!/^(https?|magnet):/i.test(url)) return;
   const isMagnet = /^magnet:/i.test(url);
   console.info(`[Splixo L1] Context menu handoff (${isMagnet ? "magnet" : "http"})`);
+  if (isYouTubeURL(url) && !isMagnet) {
+    void downloadYouTubeToSplixo(url).then((result) => {
+      if (!result?.accepted) void setResult("Could not start the YouTube download in Splixo.", true);
+    }).catch((error) => {
+      void setResult(error?.message || "Could not start the YouTube download in Splixo.", true);
+    });
+    return;
+  }
   const filename = isMagnet ? "" : contextMenuFilename(url);
   void forwardToSplixo(url, info.pageUrl || tab?.url || "", undefined, filename).then((result) => {
     if (!result?.accepted) void setResult("Could not start the context-menu download in Splixo.", true);

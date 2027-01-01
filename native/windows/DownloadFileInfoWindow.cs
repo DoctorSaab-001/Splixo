@@ -345,6 +345,28 @@ internal sealed class DownloadFileInfoWindow : Window
         }
     }
 
+    private static bool IsYouTubeUrl(string value)
+    {
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var uri))
+            return false;
+        if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)
+            return false;
+        var host = uri.Host.ToLowerInvariant();
+        if (host.StartsWith("www.", StringComparison.Ordinal))
+            host = host[4..];
+        if (host is "m.youtube.com" or "music.youtube.com")
+            host = "youtube.com";
+        return host switch
+        {
+            "youtu.be" => uri.AbsolutePath.TrimStart('/').Length > 0,
+            "youtube.com" => uri.AbsolutePath == "/watch" ||
+                            uri.AbsolutePath.StartsWith("/shorts/", StringComparison.Ordinal) ||
+                            uri.AbsolutePath.StartsWith("/embed/", StringComparison.Ordinal) ||
+                            uri.AbsolutePath.StartsWith("/live/", StringComparison.Ordinal),
+            _ => false
+        };
+    }
+
     private void UpdateCategorySelection()
     {
         var category = _categoryBox.SelectedItem as string ?? "Other";
@@ -407,6 +429,12 @@ internal sealed class DownloadFileInfoWindow : Window
     private async Task ProbeUrlAsync()
     {
         var source = _urlBox.Text.Trim();
+        if (IsYouTubeUrl(source))
+        {
+            var youtubeWindow = new YouTubeDownloadWindow(_api, source) { Owner = this };
+            youtubeWindow.ShowDialog();
+            return;
+        }
         if (!Uri.TryCreate(source, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
             return;
         if (_interfaceIndices.Length == 0)
@@ -453,6 +481,13 @@ internal sealed class DownloadFileInfoWindow : Window
         {
             _probeStatus.Text = "Enter a valid URL or magnet link.";
             _urlBox.Focus();
+            return;
+        }
+        if (!downloadLater && IsYouTubeUrl(source))
+        {
+            var youtubeWindow = new YouTubeDownloadWindow(_api, source) { Owner = this };
+            youtubeWindow.ShowDialog();
+            Close();
             return;
         }
 

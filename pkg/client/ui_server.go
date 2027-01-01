@@ -28,6 +28,7 @@ type UIServer struct {
 	profileMgr                   *profiles.Manager
 	downloads                    *DownloadManager
 	torrents                     *TorrentManager
+	youtube                      *YouTubeManager
 	browserIntegrationMu         sync.Mutex
 	browserIntegrationLastSeen   time.Time
 	browserDuplicateMu           sync.Mutex
@@ -108,6 +109,7 @@ func NewUIServer(pm *profiles.Manager, webDir string) *UIServer {
 	server := &UIServer{
 		profileMgr:    pm,
 		downloads:     downloads,
+		youtube:      NewYouTubeManager(downloadDir),
 		torrents:      torrentManager,
 		systemTraffic: newSystemTrafficMeter(),
 		localProxy:    NewLocalProxyManager(),
@@ -141,6 +143,12 @@ func (u *UIServer) setupRoutes() *http.ServeMux {
 	mux.HandleFunc("/api/browser-downloads/prompt", u.handleBrowserDuplicatePrompt)
 	mux.HandleFunc("/api/system-traffic", u.handleSystemTraffic)
 	mux.HandleFunc("/api/downloads", u.handleDownloads)
+	mux.HandleFunc("/api/youtube/formats", u.handleYouTubeFormats)
+	mux.HandleFunc("/api/youtube/download", u.handleYouTubeDownload)
+	mux.HandleFunc("/api/youtube/jobs", u.handleYouTubeJobs)
+	mux.HandleFunc("/api/youtube/history", u.handleYouTubeHistory)
+	mux.HandleFunc("/api/youtube/cancel", u.handleYouTubeCancel)
+	mux.HandleFunc("/api/youtube/resume", u.handleYouTubeResume)
 	mux.HandleFunc("/api/downloads/probe", u.handleDownloadProbe)
 	mux.HandleFunc("/api/downloads/cancel", u.handleCancelDownload)
 	mux.HandleFunc("/api/downloads/resume", u.handleResumeDownload)
