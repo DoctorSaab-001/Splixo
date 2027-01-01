@@ -18,14 +18,17 @@ func newWARPSystemRouteHTTPClient() (*http.Client, error) {
 	return nil, errWARPNotConfirmed
 }
 
+//nolint:unused
 func destinationRoutesThroughWARP(netip.Addr) (bool, error) {
 	return false, errWARPRouteLookupUnavailable
 }
 
+//nolint:unused
 func routeUsesWARPInterface(routeIndex, warpIndex int) bool {
 	return routeIndex > 0 && warpIndex > 0 && routeIndex == warpIndex
 }
 
+//nolint:unused
 func localRouterPhysicalUnderlayName() (string, error) {
 	return "", errWARPRouteLookupUnavailable
 }
@@ -44,10 +47,12 @@ func warpRouterConnectingMessage(adapter string) string {
 	return "Multi-WAN Router can't run while Cloudflare WARP is connecting. Your connection keeps working normally on " + adapter + ". Turn WARP off to use the router."
 }
 
+//nolint:unused
 func localRouterWARPConflict() (bool, string, error) {
 	return false, "", errWARPRouteLookupUnavailable
 }
 
+//nolint:unused
 func localRouterWARPGuard() error {
 	return errWARPRouteLookupUnavailable
 }
