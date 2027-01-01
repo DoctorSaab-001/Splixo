@@ -9,7 +9,7 @@ import (
 )
 
 var (
-	errWARPNotConfirmed           = errors.New("Cloudflare WARP is not confirmed connected")
+	errWARPNotConfirmed           = errors.New("cloudflare WARP is not confirmed connected")
 	errDestinationNotViaWARP      = errors.New("destination does not route through the Cloudflare WARP tunnel")
 	errWARPRouteLookupUnavailable = errors.New("could not verify the destination route through Cloudflare WARP")
 )

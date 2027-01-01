@@ -1579,7 +1579,7 @@ func (m *DownloadManager) run(task *downloadTask, target *url.URL) {
 			// Avoid mid-handshake/transition leaks: while WARP is Connecting, do not
 			// emit fallback state or tear down/restore; pause and let caller retry after state settles.
 			if status, statusErr := currentWARPStatus(); statusErr == nil && status.CloudflareWARPStateKnown && status.CloudflareWARPConnecting {
-				m.finish(task, "paused", errors.New("Cloudflare WARP is connecting; download paused until the connection stabilizes"))
+				m.finish(task, "paused", errors.New("cloudflare WARP is connecting; download paused until the connection stabilizes"))
 				return
 			}
 			err = m.recoverDownloadWithWARPSystemRoute(task, target)

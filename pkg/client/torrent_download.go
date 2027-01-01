@@ -757,14 +757,10 @@ func (m *TorrentManager) Close() error {
 				task.err = "Splixo was closed before the transfer finished."
 			}
 		}
-		state := task.state
 		name := task.name
 		task.mu.Unlock()
 		if err := task.persistRecord(); err != nil {
 			closeErrors = append(closeErrors, fmt.Errorf("save torrent state %q: %w", name, err))
-		}
-		if state == "failed" && task.err != "" {
-			// not a close error; keep history
 		}
 	}
 	return errors.Join(closeErrors...)

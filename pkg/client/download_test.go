@@ -89,7 +89,7 @@ func TestWARPSystemRouteRecoveryContinuesWithMissingRanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	if _, err := file.WriteAt([]byte(payload[:4]), 0); err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +155,7 @@ func TestWARPSystemRouteRecoveryRestartsWhenValidatorChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	if _, err := file.WriteAt([]byte("old-data"), 0); err != nil {
 		t.Fatal(err)
 	}
@@ -2510,7 +2510,7 @@ func TestRecoverDownloadWithStreamFallsBackToWARPSystemStreamWhenAllAdaptersBloc
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	if _, err := file.WriteAt(payload[:4], 0); err != nil {
 		t.Fatal(err)
 	}

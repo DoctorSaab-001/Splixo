@@ -10,6 +10,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+//nolint:unused
 func restartAsAdministrator(executable, httpAddress string) error {
 	verb, err := windows.UTF16PtrFromString("runas")
 	if err != nil {

@@ -20,7 +20,7 @@ import (
 var getBestRoute2 = windows.NewLazySystemDLL("iphlpapi.dll").NewProc("GetBestRoute2")
 
 var (
-	errWARPNotConfirmed           = errors.New("Cloudflare WARP is not confirmed connected")
+	errWARPNotConfirmed           = errors.New("cloudflare WARP is not confirmed connected")
 	errDestinationNotViaWARP      = errors.New("destination does not route through the Cloudflare WARP tunnel")
 	errWARPRouteLookupUnavailable = errors.New("could not verify the destination route through Cloudflare WARP")
 )
@@ -227,7 +227,7 @@ func warpRouterConnectingMessage(adapter string) string {
 func localRouterWARPConflict() (bool, string, error) {
 	status, err := currentWARPStatus()
 	if err != nil || !status.CloudflareWARPStateKnown {
-		return false, "", errors.New("Cloudflare WARP connection state could not be verified. Multi-WAN Router remains off.")
+		return false, "", errors.New("cloudflare WARP connection state could not be verified. Multi-WAN Router remains off")
 	}
 	if !warpRouterConflictActive(status) {
 		return false, "", nil

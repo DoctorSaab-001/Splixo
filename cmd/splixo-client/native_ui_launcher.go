@@ -45,6 +45,8 @@ func launchNativeDesktopUI(nativeUI, dashboardURL, initialTaskbarAction string, 
 		if err := command.Process.Kill(); err != nil {
 			log.Printf("[Desktop] Could not stop native UI: %v", err)
 		}
-		<-exited
+		if err := <-exited; err != nil {
+			log.Printf("[Desktop] Native UI exited: %v", err)
+		}
 	}
 }

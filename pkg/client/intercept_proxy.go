@@ -250,7 +250,7 @@ func (m *InterceptManager) Enable() (InterceptStatus, error) {
 		return m.Status(), err
 	}
 	if !m.isTrusted(ca.cert) {
-		err := errors.New("Splixo Root CA is not trusted yet. Use Install CA & Enable first.")
+		err := errors.New("splixo Root CA is not trusted yet. Use Install CA & Enable first")
 		m.setError(err)
 		return m.Status(), err
 	}
@@ -302,7 +302,7 @@ func (m *InterceptManager) InstallCAAndEnable() (InterceptStatus, error) {
 			return m.Status(), err
 		}
 		if !m.isTrusted(ca.cert) {
-			err := errors.New("Windows did not trust the Splixo Root CA. Choose Yes on the certificate prompt and try again.")
+			err := errors.New("windows did not trust the Splixo Root CA. Choose Yes on the certificate prompt and try again")
 			m.setError(err)
 			return m.Status(), err
 		}
@@ -348,7 +348,7 @@ func (m *InterceptManager) UninstallCA() (InterceptStatus, error) {
 			return m.Status(), err
 		}
 		if m.isTrusted(ca.cert) {
-			err := errors.New("Windows did not remove the Splixo Root CA from the trusted root store")
+			err := errors.New("windows did not remove the Splixo Root CA from the trusted root store")
 			m.setError(err)
 			return m.Status(), err
 		}

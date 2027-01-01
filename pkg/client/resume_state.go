@@ -2,7 +2,6 @@
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -162,14 +161,6 @@ func readResumeState(path string, value any) error {
 	}
 	if err := json.Unmarshal(data, value); err != nil {
 		return fmt.Errorf("decode resume data: %w", err)
-	}
-	return nil
-}
-
-func removeResumeFile(path string) error {
-	guardFilesystemPath(path)
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove resume data: %w", err)
 	}
 	return nil
 }

@@ -166,39 +166,6 @@ func normalizeDomainEntry(raw string) string {
 	return host
 }
 
-func normalizeExtensionList(values []string) []string {
-	out := make([]string, 0, len(values))
-	seen := make(map[string]struct{}, len(values))
-	for _, raw := range values {
-		for _, piece := range splitListWords(raw) {
-			ext := strings.ToLower(strings.TrimSpace(piece))
-			ext = strings.TrimLeft(ext, ".")
-			if ext == "" || len(ext) > 16 {
-				continue
-			}
-			valid := true
-			for _, r := range ext {
-				if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '+' && r != '-' && r != '_' {
-					valid = false
-					break
-				}
-			}
-			if !valid {
-				continue
-			}
-			if _, exists := seen[ext]; exists {
-				continue
-			}
-			seen[ext] = struct{}{}
-			out = append(out, ext)
-			if len(out) >= 256 {
-				return out
-			}
-		}
-	}
-	return out
-}
-
 func stripHostPort(raw string) string {
 	host := strings.ToLower(strings.TrimSpace(raw))
 	if h, _, err := net.SplitHostPort(host); err == nil {

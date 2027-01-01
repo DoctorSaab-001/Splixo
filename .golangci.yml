@@ -20,6 +20,11 @@ linters:
     errcheck:
       check-type-assertions: false
       check-blank: false
+    unused:
+      exclude-functions:
+        - "restartAsAdministrator"
+        - "setSplixoAppUserModelID"
+        - "setPinnedTaskbarShortcutAppID"
 
 issues:
   max-issues-per-linter: 50

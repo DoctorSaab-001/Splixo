@@ -83,7 +83,7 @@ func queryCloudflareWARPStatus() (bool, bool, bool, error) {
 		runErr = fmt.Errorf("run Cloudflare WARP status check: %w", runErr)
 	}
 	if runErr == nil && !known {
-		runErr = errors.New("Cloudflare WARP status was not recognized")
+		runErr = errors.New("cloudflare WARP status was not recognized")
 	}
 	warpStatusCache.expires = time.Now().Add(warpStatusCacheDuration)
 	warpStatusCache.connected, warpStatusCache.connecting, warpStatusCache.known, warpStatusCache.err = connected, connecting, known, runErr
@@ -102,7 +102,7 @@ func findCloudflareWARPCLI() (string, error) {
 			return path, nil
 		}
 	}
-	return "", errors.New("Cloudflare WARP CLI is unavailable")
+	return "", errors.New("cloudflare WARP CLI is unavailable")
 }
 
 func parseCloudflareWARPStatus(output string) (bool, bool, bool) {
