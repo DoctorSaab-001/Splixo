@@ -78,6 +78,8 @@ public sealed class YouTubeFormat
     public int Width { get; set; }
     public int Height { get; set; }
     public int FPS { get; set; }
+    public string VCodec { get; set; } = "";
+    public string ACodec { get; set; } = "";
     public bool HasVideo { get; set; }
     public bool HasAudio { get; set; }
     public long Filesize { get; set; }
@@ -89,8 +91,39 @@ public sealed class YouTubeFormat
     public long Size => Filesize > 0 ? Filesize : FilesizeApprox;
     public string SizeText => Size > 0 ? DownloadSnapshot.FormatBytes(Size) : "unknown";
     public string FfmpegText => RequiresFFmpeg ? "needed" : "no";
-    public override string ToString() =>
-        $"{Format}  {(Bitrate > 0 ? Bitrate / 1000 + " kbps" : "")}  {SizeText}".Trim();
+    public string CodecText
+    {
+        get
+        {
+            var parts = new List<string>();
+            if (!string.IsNullOrWhiteSpace(Extension))
+                parts.Add(Extension.Trim().ToUpperInvariant());
+            var codecs = new List<string>();
+            if (HasVideo && !string.IsNullOrWhiteSpace(VCodec))
+                codecs.Add(VCodec);
+            if (HasAudio && !string.IsNullOrWhiteSpace(ACodec))
+                codecs.Add(ACodec);
+            if (codecs.Count > 0)
+                parts.Add(string.Join("+", codecs));
+            return string.Join(" · ", parts);
+        }
+    }
+    public string DisplayText => ToString();
+    public override string ToString()
+    {
+        var parts = new List<string>();
+        var label = string.IsNullOrWhiteSpace(Format) ? FormatId : Format;
+        if (!string.IsNullOrWhiteSpace(label))
+            parts.Add(label.Trim());
+        if (!string.IsNullOrWhiteSpace(Note))
+            parts.Add(Note.Trim());
+        if (!string.IsNullOrWhiteSpace(CodecText))
+            parts.Add(CodecText);
+        if (Bitrate > 0)
+            parts.Add($"{Bitrate / 1000} kbps");
+        parts.Add(SizeText);
+        return string.Join("  ·  ", parts);
+    }
 }
 
 public sealed class YouTubeProbe

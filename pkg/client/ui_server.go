@@ -210,8 +210,10 @@ func (u *UIServer) Start(addr string) error {
 	u.server = &http.Server{
 		Addr:         addr,
 		Handler:      withLocalRequestGuard(mux),
-		ReadTimeout:  10 * time.Second,
-		WriteTimeout: 10 * time.Second,
+		ReadTimeout: 10 * time.Second,
+		// yt-dlp probes routinely take longer than 10 seconds; keep responses
+		// writable for the full probe timeout so callers receive the JSON.
+		WriteTimeout: 3 * time.Minute,
 	}
 
 	log.Printf("[Dashboard] Web Dashboard active at http://%s", addr)

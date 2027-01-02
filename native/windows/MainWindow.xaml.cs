@@ -70,6 +70,7 @@ public partial class MainWindow : Window
     private readonly Dictionary<string, DateTime> _manualCancelRequests = new(StringComparer.Ordinal);
     private bool _soundBaselineReady;
     private bool _suppressAutoStartHandler;
+    private static int _backendLaunchAttempted;
 
     public ObservableCollection<AdapterViewModel> Adapters { get; } = [];
     public ObservableCollection<TransferViewModel> VisibleTransfers { get; } = [];
@@ -122,11 +123,42 @@ public partial class MainWindow : Window
         SetActiveNavigationButton(AllDownloadsNavButton);
         UpdateInspectorVisibility();
         UpdateActionStates();
+        await EnsureBackendProcessAsync();
         await LoadRememberedDuplicateChoiceAsync();
         await LoadDownloadLocationAsync();
         await RefreshAsync();
         _refreshTimer.Start();
         _ = EnsureBackendReadyRefreshAsync();
+    }
+
+    // Start splixo-client.exe hidden when nothing listens on the local service endpoint.
+    // Non-blocking: the refresh loop retries until the backend answers.
+    private async Task EnsureBackendProcessAsync()
+    {
+        if (Interlocked.Exchange(ref _backendLaunchAttempted, 1) != 0)
+            return;
+        try
+        {
+            if (await _api.IsReachableAsync(TimeSpan.FromMilliseconds(700)))
+                return;
+            var clientPath = Path.Combine(AppContext.BaseDirectory, "splixo-client.exe");
+            if (!File.Exists(clientPath))
+                return;
+            var startInfo = new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = clientPath,
+                Arguments = "-no-browser",
+                WorkingDirectory = AppContext.BaseDirectory,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden
+            };
+            System.Diagnostics.Process.Start(startInfo);
+        }
+        catch
+        {
+            // Best effort: the UI still shows the offline status if the backend cannot start.
+        }
     }
 
     private async Task EnsureBackendReadyRefreshAsync()
