@@ -35,6 +35,11 @@ type YouTubeJob struct {
 	UpdatedAt       time.Time  `json:"updatedAt"`
 	CompletedAt     *time.Time `json:"completedAt,omitempty"`
 	OutputPath      string     `json:"outputPath,omitempty"`
+
+	streamTotals            map[int64]struct{}
+	currentStreamTotal      int64
+	currentStreamDownloaded int64
+	completedStreamBytes    int64
 }
 
 type youtubeHistoryEntry struct {
@@ -88,6 +93,14 @@ func (m *YouTubeManager) loadHistory() {
 	var entries []youtubeHistoryEntry
 	if err := json.Unmarshal(data, &entries); err != nil {
 		return
+	}
+	for i := range entries {
+		if strings.EqualFold(strings.TrimSpace(entries[i].State), "downloading") {
+			entries[i].State = "failed"
+			entries[i].ErrorReason = "backend-restarted"
+			entries[i].Error = "Backend restarted while the download was in progress; resume to continue."
+			entries[i].UpdatedAt = time.Now().UTC()
+		}
 	}
 	m.history = entries
 }
@@ -281,6 +294,37 @@ func (m *YouTubeManager) Enqueue(ctx context.Context, rawURL, formatID, outputDi
 	return job.snapshot(), nil
 }
 
+func applyYouTubeProgress(job *YouTubeJob, downloaded, total, speed int64, eta string) {
+	if total > 0 {
+		if job.streamTotals == nil {
+			job.streamTotals = make(map[int64]struct{})
+		}
+		if _, seen := job.streamTotals[total]; !seen {
+			job.streamTotals[total] = struct{}{}
+			if job.currentStreamTotal > 0 && job.currentStreamTotal != total {
+				job.completedStreamBytes += job.currentStreamDownloaded
+				job.currentStreamDownloaded = 0
+			}
+			job.currentStreamTotal = total
+			job.Size += total
+		}
+		if downloaded > job.currentStreamDownloaded {
+			job.currentStreamDownloaded = downloaded
+		}
+		job.Downloaded = job.completedStreamBytes + job.currentStreamDownloaded
+		if job.Size > 0 && job.Downloaded > job.Size {
+			job.Downloaded = job.Size
+		}
+	}
+	if speed > 0 {
+		job.SpeedBps = speed
+	}
+	if eta != "" {
+		job.ETA = eta
+	}
+	job.UpdatedAt = time.Now().UTC()
+}
+
 func (job *YouTubeJob) snapshot() YouTubeJob {
 	if job == nil {
 		return YouTubeJob{}
@@ -300,19 +344,7 @@ func (m *YouTubeManager) watchYouTubeJob(id string, cmd *exec.Cmd, ctx context.C
 		}
 		m.mu.Lock()
 		if job, exists := m.jobs[id]; exists {
-			if total > 0 {
-				job.Size = total
-			}
-			if downloaded > job.Downloaded || (downloaded == 0 && job.Downloaded == 0) {
-				job.Downloaded = downloaded
-			}
-			if speed > 0 {
-				job.SpeedBps = speed
-			}
-			if eta != "" {
-				job.ETA = eta
-			}
-			job.UpdatedAt = time.Now().UTC()
+			applyYouTubeProgress(job, downloaded, total, speed, eta)
 		}
 		m.mu.Unlock()
 	}
